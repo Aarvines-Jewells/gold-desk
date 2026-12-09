@@ -10,6 +10,9 @@ import {
 const rs = (n: number) => "Rs " + n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const num = (s: string) => (s.trim() === "" ? NaN : Number(s));
 
+/** Column widths of the purity table from the sm breakpoint up. */
+const COLS = "sm:grid-cols-[5rem_6rem_minmax(11rem,1fr)_6rem_8rem_5rem_4.5rem_4rem]";
+
 const MODE_LABEL: Record<BandMode, string> = {
   inherit: "Follow the rule for all",
   percent: "Pay % of gold value",
@@ -89,7 +92,7 @@ export function RatesEditor({ initial }: { initial: RateConfig }) {
       <section className="card">
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <h2 className="font-semibold">Payout by purity</h2>
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <div>
               <label className="label" htmlFor="bulk">Shift all % and point rules by</label>
               <input className="input w-36" id="bulk" type="number" step="0.01" inputMode="decimal" placeholder="e.g. 0.5 or -0.5" value={bulk} onChange={(e) => setBulk(e.target.value)} />
@@ -100,47 +103,60 @@ export function RatesEditor({ initial }: { initial: RateConfig }) {
             </button>
           </div>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="border-b border-stone-200">
-              <tr>
-                <th className="th">Karat</th><th className="th">Gold %</th><th className="th">Rule</th><th className="th">Value</th>
-                <th className="th num">We pay / g</th><th className="th num">You keep</th><th className="th">On board</th><th className="th" />
-              </tr>
-            </thead>
-            <tbody>
-              {d.bands.map((b, i) => {
-                const band = cfg.bands[i];
-                const ok = previewOk && Number.isFinite(band.fineness) && (band.mode === "inherit" || Number.isFinite(band.value));
-                return (
-                  <tr key={i} className="border-b border-stone-100">
-                    <td className="td"><input aria-label="Karat" className="input w-20" type="number" step="0.5" min="1" max="24" value={b.karat} onChange={(e) => {
-                      // Fill the gold content from the karat unless the owner has typed their own figure.
-                      const auto = b.fineness === "" || num(b.fineness) === finenessForKarat(num(b.karat));
-                      const k = num(e.target.value);
-                      setBand(i, { karat: e.target.value, ...(auto && k > 0 && k <= 24 ? { fineness: String(finenessForKarat(k)) } : {}) });
-                    }} /></td>
-                    <td className="td"><input aria-label={`${b.karat}K gold percent`} className="input w-24" type="number" step="0.01" min="0" max="100" value={b.fineness} onChange={(e) => setBand(i, { fineness: e.target.value })} /></td>
-                    <td className="td">
-                      <select aria-label={`${b.karat}K rule`} className="input min-w-48" value={b.mode} onChange={(e) => setBand(i, { mode: e.target.value as BandMode, value: "" })}>
-                        {(Object.keys(MODE_LABEL) as BandMode[]).map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
-                      </select>
-                    </td>
-                    <td className="td">
-                      {b.mode !== "inherit" && (
-                        <input aria-label={`${b.karat}K value`} className="input w-28" type="number" step="0.01" min="0" inputMode="decimal" value={b.value} onChange={(e) => setBand(i, { value: e.target.value })} />
-                      )}
-                    </td>
-                    <td className="td num font-semibold">{ok ? rs(bandPayoutPerGram(cfg, band)) : ""}</td>
-                    <td className="td num text-stone-600">{ok ? bandKeepPercent(cfg, band).toFixed(2) + "%" : ""}</td>
-                    <td className="td"><input aria-label={`Show ${b.karat}K on the public board`} type="checkbox" className="size-4" checked={b.visible} onChange={(e) => setBand(i, { visible: e.target.checked })} /></td>
-                    <td className="td"><button type="button" className="text-sm text-red-700 underline" onClick={() => setD({ ...d, bands: d.bands.filter((_, j) => j !== i) })}>Remove</button></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        {/* Phones: each purity is a card with every value and the toggle visible. Wider screens: one row each. */}
+        <div className={`hidden gap-2 border-b border-stone-200 pb-2 sm:grid ${COLS}`}>
+          <span className="th px-0">Karat</span><span className="th px-0">Gold %</span><span className="th px-0">Rule</span><span className="th px-0">Value</span>
+          <span className="th num px-0">We pay / g</span><span className="th num px-0">You keep</span><span className="th px-0">On board</span><span />
         </div>
+        <ul>
+          {d.bands.map((b, i) => {
+            const band = cfg.bands[i];
+            const ok = previewOk && Number.isFinite(band.fineness) && (band.mode === "inherit" || Number.isFinite(band.value));
+            const k = b.karat || "New";
+            return (
+              <li key={i} className={`grid grid-cols-2 items-end gap-2 border-b border-stone-100 py-3 text-sm sm:items-center sm:py-2 ${COLS}`}>
+                <label>
+                  <span className="label sm:sr-only">Karat</span>
+                  <input className="input" type="number" step="0.5" min="1" max="24" value={b.karat} onChange={(e) => {
+                    // Fill the gold content from the karat unless the owner has typed their own figure.
+                    const auto = b.fineness === "" || num(b.fineness) === finenessForKarat(num(b.karat));
+                    const kNew = num(e.target.value);
+                    setBand(i, { karat: e.target.value, ...(auto && kNew > 0 && kNew <= 24 ? { fineness: String(finenessForKarat(kNew)) } : {}) });
+                  }} />
+                </label>
+                <label>
+                  <span className="label sm:sr-only">{k}K gold percent</span>
+                  <input className="input" type="number" step="0.01" min="0" max="100" value={b.fineness} onChange={(e) => setBand(i, { fineness: e.target.value })} />
+                </label>
+                <label className={b.mode === "inherit" ? "col-span-2 sm:col-span-1" : ""}>
+                  <span className="label sm:sr-only">{k}K rule</span>
+                  <select className="input" value={b.mode} onChange={(e) => setBand(i, { mode: e.target.value as BandMode, value: "" })}>
+                    {(Object.keys(MODE_LABEL) as BandMode[]).map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
+                  </select>
+                </label>
+                {b.mode !== "inherit" ? (
+                  <label>
+                    <span className="label sm:sr-only">{k}K value</span>
+                    <input className="input" type="number" step="0.01" min="0" inputMode="decimal" value={b.value} onChange={(e) => setBand(i, { value: e.target.value })} />
+                  </label>
+                ) : <span className="hidden sm:block" />}
+                <p className="sm:text-right">
+                  <span className="block text-xs text-stone-500 sm:hidden">We pay per gram</span>
+                  <span className="font-semibold tabular-nums">{ok ? rs(bandPayoutPerGram(cfg, band)) : "—"}</span>
+                </p>
+                <p className="text-right">
+                  <span className="block text-xs text-stone-500 sm:hidden">You keep</span>
+                  <span className="tabular-nums text-stone-600">{ok ? bandKeepPercent(cfg, band).toFixed(2) + "%" : "—"}</span>
+                </p>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="size-4" checked={b.visible} onChange={(e) => setBand(i, { visible: e.target.checked })} />
+                  <span className="sm:sr-only">Show {k}K on the public board</span>
+                </label>
+                <button type="button" className="justify-self-end text-sm text-red-700 underline" aria-label={`Remove ${k}K`} onClick={() => setD({ ...d, bands: d.bands.filter((_, j) => j !== i) })}>Remove</button>
+              </li>
+            );
+          })}
+        </ul>
         <button type="button" className="btn-ghost mt-3" onClick={() => setD({ ...d, bands: [...d.bands, { karat: "", fineness: "", mode: "inherit", value: "", visible: true }] })}>
           Add a purity
         </button>

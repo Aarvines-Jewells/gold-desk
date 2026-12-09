@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { login } from "@/app/actions";
 import { Notice } from "@/components/Notice";
+import { SubmitButton } from "@/components/SubmitButton";
 import { currentUser } from "@/lib/auth";
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
@@ -19,7 +20,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           <label className="label" htmlFor="password">Password</label>
           <input className="input" id="password" name="password" type="password" autoComplete="current-password" required />
         </div>
-        <button className="btn w-full">Sign in</button>
+        <SubmitButton className="btn w-full" pendingText="Signing in…">Sign in</SubmitButton>
       </form>
     </main>
   );

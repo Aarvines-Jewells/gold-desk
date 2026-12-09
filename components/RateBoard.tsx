@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import type { Board } from "@/lib/board";
 
+/** The estimator is for household quantities. Larger lots are quoted in person. */
+const MAX_ESTIMATE_GRAMS = 1000;
+
 const rs = (n: number, d = 2) => "₹" + n.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
 
 export function RateBoard({ initial }: { initial: NonNullable<Board> }) {
@@ -25,6 +28,7 @@ export function RateBoard({ initial }: { initial: NonNullable<Board> }) {
 
   const row = board.rows.find((r) => r.karat === karat) ?? board.rows[0];
   const w = Number(weight);
+  const tooHeavy = w > MAX_ESTIMATE_GRAMS;
 
   return (
     <div className="grid gap-4 md:grid-cols-5">
@@ -61,12 +65,18 @@ export function RateBoard({ initial }: { initial: NonNullable<Board> }) {
           </div>
           <div>
             <label className="label" htmlFor="calc-weight">Weight in grams (without stones)</label>
-            <input className="input" id="calc-weight" type="number" min="0" step="0.01" inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} />
+            <input className="input" id="calc-weight" type="number" min="0" max={MAX_ESTIMATE_GRAMS} step="0.01" inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} />
           </div>
-          <p className="rounded-lg bg-amber-50 p-3 text-center" aria-live="polite">
-            <span className="block text-sm text-stone-600">Estimated payout</span>
-            <span className="text-2xl font-bold text-amber-800">{row && w > 0 ? rs(Math.round(w * row.perGram), 0) : "₹0"}</span>
-          </p>
+          {tooHeavy ? (
+            <p className="rounded-lg bg-amber-50 p-3 text-center text-sm" role="status">
+              This estimator covers up to {MAX_ESTIMATE_GRAMS.toLocaleString("en-IN")} g. For a larger quantity, please contact us for a quote.
+            </p>
+          ) : (
+            <p className="rounded-lg bg-amber-50 p-3 text-center" aria-live="polite">
+              <span className="block text-sm text-stone-600">Estimated payout</span>
+              <span className="text-2xl font-bold text-amber-800">{row && w > 0 ? rs(Math.round(w * row.perGram), 0) : "₹0"}</span>
+            </p>
+          )}
           <p className="text-xs text-stone-500">An estimate. The final amount depends on the weight and purity we measure in front of you.</p>
         </div>
       </section>

@@ -6,8 +6,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, endSession, requireUser, startSession } from "@/lib/auth";
-import { query, tx } from "@/lib/db";
-import { DEFAULT_BRAND, getItems, getTicket, latestSnapshot } from "@/lib/data";
+import { query, tx, type Query } from "@/lib/db";
+import { DEFAULT_BRAND, getItems, getTicket, latestSnapshot, snapshotById, type Item, type Ticket } from "@/lib/data";
 import { quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
 
 const fail = (path: string, message: string): never =>
@@ -138,20 +138,48 @@ export async function setUserActive(form: FormData) {
 
 // ---------- tickets ----------
 
-export async function createTicket(form: FormData) {
+const itemLine = (d: { description: string; gross_weight: number; deduct_weight: number; purity: number }) =>
+  `${d.description}: ${(d.gross_weight - d.deduct_weight).toFixed(3)} g net at ${d.purity.toFixed(2)}%`;
+
+async function logEvent(q: Query, ticketId: number, userId: number, action: string, detail = "") {
+  await q("insert into ticket_events (ticket_id, user_id, action, detail) values ($1,$2,$3,$4)", [ticketId, userId, action, detail.slice(0, 300)]);
+}
+
+const customerSchema = z.object({
+  customer_name: z.string().trim().min(2).max(80),
+  phone: z.string().trim().regex(/^[+0-9 ]{10,15}$/),
+  source: z.enum(["walk-in", "whatsapp", "google", "referral", "instagram", "other"]),
+  visit_type: z.enum(["shop", "doorstep"]),
+  address: z.string().trim().max(300).optional(),
+});
+
+function customerProblem(form: FormData) {
+  const parsed = customerSchema.safeParse(Object.fromEntries(form));
+  if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path[0];
+    return {
+      error:
+        field === "customer_name" ? "Enter the customer's name (at least 2 letters)."
+        : field === "phone" ? "Enter a valid phone number: 10 to 15 digits."
+        : "Check the customer details.",
+    };
+  }
+  if (parsed.data.visit_type === "doorstep" && !parsed.data.address) return { error: "A doorstep visit needs an address." };
+  return { data: parsed.data };
+}
+
+export type TicketFormState = { error: string; values: Record<string, string> } | null;
+
+export async function createTicket(_prev: TicketFormState, form: FormData): Promise<TicketFormState> {
   const user = await requireUser(CAN_WRITE_TICKETS);
-  const parsed = z
-    .object({
-      customer_name: z.string().trim().min(2).max(80),
-      phone: z.string().trim().regex(/^[+0-9 ]{10,15}$/),
-      source: z.enum(["walk-in", "whatsapp", "google", "referral", "instagram", "other"]),
-      visit_type: z.enum(["shop", "doorstep"]),
-      address: z.string().trim().max(300).optional(),
-    })
-    .safeParse(Object.fromEntries(form));
-  if (!parsed.success) fail("/app/tickets/new", "Enter the customer's name and a valid phone number.");
-  const d = parsed.data!;
-  if (d.visit_type === "doorstep" && !d.address) fail("/app/tickets/new", "A doorstep visit needs an address.");
+  const r = customerProblem(form);
+  if (!r.data) {
+    // Hand back what was typed, so nothing has to be entered twice.
+    const values: Record<string, string> = {};
+    for (const k of ["customer_name", "phone", "source", "visit_type", "address"]) values[k] = String(form.get(k) ?? "").slice(0, 300);
+    return { error: r.error, values };
+  }
+  const d = r.data;
   const id = await tx(async (q) => {
     const [{ id }] = await q<{ id: number }>(
       `insert into tickets (customer_name, phone, source, visit_type, address, created_by)
@@ -159,99 +187,184 @@ export async function createTicket(form: FormData) {
       [d.customer_name, d.phone, d.source, d.visit_type, d.address || null, user.id],
     );
     await q("update tickets set number = $1 where id = $2", ["GD-" + String(id).padStart(5, "0"), id]);
+    await logEvent(q, id, user.id, "Ticket created");
     return id;
   });
   redirect(`/app/tickets/${id}`);
 }
 
-async function draftTicket(form: FormData) {
+/** Loads a ticket the user may change, and checks it is in one of the allowed states. */
+async function openTicket(form: FormData, allowed: Ticket["status"][] = ["draft"]) {
   const user = await requireUser(CAN_WRITE_TICKETS);
   const id = Number(form.get("ticket_id"));
   const ticket = Number.isInteger(id) ? await getTicket(user, id) : null;
   if (!ticket) redirect("/app");
-  if (ticket.status !== "draft") fail(`/app/tickets/${id}`, "This ticket is closed and cannot be changed.");
-  return { user, ticket, path: `/app/tickets/${id}` };
+  const path = `/app/tickets/${id}`;
+  if (!allowed.includes(ticket.status)) fail(path, "This ticket has moved on. Check its current state below.");
+  return { user, ticket, path };
 }
 
-export async function addItem(form: FormData) {
-  const { ticket, path } = await draftTicket(form);
-  const parsed = z
-    .object({
-      description: z.string().trim().min(2).max(80),
-      gross_weight: z.coerce.number().positive().max(5000),
-      deduct_weight: z.coerce.number().min(0).max(5000),
-      purity: z.coerce.number().positive().max(100),
-      purity_source: z.enum(["xrf", "hallmark", "touchstone"]),
-    })
-    .safeParse(Object.fromEntries(form));
-  if (!parsed.success) fail(path, "Check the item: description, weights and purity are required.");
-  const d = parsed.data!;
-  if (d.deduct_weight >= d.gross_weight) fail(path, "Stone weight must be less than gross weight.");
-  await query(
-    `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source)
-     values ($1,$2,$3,$4,$5,$6)`,
-    [ticket.id, d.description, d.gross_weight, d.deduct_weight, d.purity, d.purity_source],
-  );
-  revalidatePath(path);
-  redirect(path);
-}
-
-export async function removeItem(form: FormData) {
-  const { ticket, path } = await draftTicket(form);
-  await query("delete from ticket_items where id = $1 and ticket_id = $2", [Number(form.get("item_id")), ticket.id]);
-  revalidatePath(path);
-  redirect(path);
-}
-
-export async function declineTicket(form: FormData) {
-  const { ticket, path } = await draftTicket(form);
-  const snap = await latestSnapshot();
-  const items = await getItems(ticket.id);
-  // Keep the offer the customer walked away from, so lost deals can be reviewed.
+export async function updateCustomer(form: FormData) {
+  const { user, ticket, path } = await openTicket(form);
+  const r = customerProblem(form);
+  if (!r.data) fail(path, r.error);
+  const d = r.data!;
   await tx(async (q) => {
-    let total = 0;
-    if (snap) {
-      for (const it of items) {
-        const calc = quoteItem(snap.config, { netWeight: it.net_weight, purity: it.purity });
-        total += calc.payout;
-        await q("update ticket_items set calc = $1::text::jsonb, payout = $2 where id = $3", [JSON.stringify(calc), calc.payout, it.id]);
-      }
-    }
-    await q("update tickets set status = 'declined', snapshot_id = $1, total = $2 where id = $3", [
-      snap?.id ?? null, snap ? total : null, ticket.id,
+    await q("update tickets set customer_name=$1, phone=$2, source=$3, visit_type=$4, address=$5 where id=$6", [
+      d.customer_name, d.phone, d.source, d.visit_type, d.address || null, ticket.id,
     ]);
+    await logEvent(q, ticket.id, user.id, "Customer details changed", `Was: ${ticket.customer_name}, ${ticket.phone}`);
   });
   revalidatePath(path);
   redirect(path);
 }
 
-export async function signTicket(form: FormData) {
-  const { ticket, path } = await draftTicket(form);
+export async function voidTicket(form: FormData) {
+  const owner = await requireUser(["owner"]);
+  const { ticket, path } = await openTicket(form);
+  const reason = String(form.get("reason") ?? "").trim().slice(0, 200);
+  if (reason.length < 3) fail(path, "Give a short reason for voiding this ticket.");
+  await tx(async (q) => {
+    await logEvent(q, ticket.id, owner.id, "Ticket voided", reason);
+    await q("update tickets set status = 'void' where id = $1 and status = 'draft'", [ticket.id]);
+  });
+  revalidatePath("/app", "layout");
+  redirect(path);
+}
+
+const MAX_WEIGHT = 5000;
+
+export async function addItem(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const melt = ticket.status === "melting";
+  const description = String(form.get("description") ?? "").trim();
+  const gross = Number(form.get("gross_weight"));
+  const deduct = melt ? 0 : Number(form.get("deduct_weight") || 0);
+  const purity = Number(form.get("purity"));
+  const source = String(form.get("purity_source") ?? "");
+  if (description.length < 2 || description.length > 80) fail(path, "Describe the item in 2 to 80 characters.");
+  if (!(gross > 0)) fail(path, "Enter the weight in grams.");
+  if (gross > MAX_WEIGHT) fail(path, `Weight is too large. The most one item can weigh is ${MAX_WEIGHT.toLocaleString("en-IN")} g.`);
+  if (!(deduct >= 0)) fail(path, "Stone weight cannot be negative.");
+  if (deduct >= gross) fail(path, "Stone weight must be less than gross weight.");
+  if (!(purity > 0 && purity <= 100)) fail(path, "Purity must be between 0.01 and 100 percent.");
+  if (!["xrf", "hallmark", "touchstone"].includes(source)) fail(path, "Choose how the purity was tested.");
+  const d = { description, gross_weight: gross, deduct_weight: deduct, purity };
+  await tx(async (q) => {
+    await q(
+      `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source, stage)
+       values ($1,$2,$3,$4,$5,$6,$7)`,
+      [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote"],
+    );
+    await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added", `${itemLine(d)}, tested by ${source}`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+export async function removeItem(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const stage = ticket.status === "melting" ? "melt" : "quote";
+  const item = (await getItems(ticket.id)).find((it) => it.id === Number(form.get("item_id")) && it.stage === stage);
+  if (item)
+    await tx(async (q) => {
+      await q("delete from ticket_items where id = $1 and ticket_id = $2", [item.id, ticket.id]);
+      await logEvent(q, ticket.id, user.id, stage === "melt" ? "Melt result removed" : "Item removed", itemLine(item));
+    });
+  revalidatePath(path);
+  redirect(path);
+}
+
+function readSignature(form: FormData, path: string) {
   const signature = String(form.get("signature") ?? "");
-  const shownSnapshot = Number(form.get("snapshot_id"));
-  const shownTotal = Number(form.get("total"));
   if (!signature.startsWith("data:image/png;base64,") || signature.length < 1500 || signature.length > 400_000)
     fail(path, "The customer's signature is missing.");
-  if (form.get("declaration") !== "on") fail(path, "The customer must confirm the ownership declaration.");
+  if (form.get("declaration") !== "on") fail(path, "The customer must tick the declaration.");
+  return signature;
+}
+
+/** Prices the items of one stage and stores the figures on them. Returns the total. */
+async function freezeQuotes(q: Query, config: RateConfig, items: Item[]) {
+  let total = 0;
+  for (const it of items) {
+    const calc = quoteItem(config, { netWeight: it.net_weight, purity: it.purity });
+    total += calc.payout;
+    await q("update ticket_items set calc = $1::text::jsonb, payout = $2 where id = $3", [JSON.stringify(calc), calc.payout, it.id]);
+  }
+  return total;
+}
+
+const sumPayout = (config: RateConfig, items: Item[]) =>
+  items.reduce((s, it) => s + quoteItem(config, { netWeight: it.net_weight, purity: it.purity }).payout, 0);
+
+/**
+ * Closes a ticket with the customer's signature.
+ * Draft: the quote on today's rates is the final payout.
+ * Melting: the melt results, priced on the rates the estimate was accepted at, are the final payout.
+ */
+export async function signTicket(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const melt = ticket.status === "melting";
+  const signature = readSignature(form, path);
+  const snap = melt ? await snapshotById(ticket.snapshot_id!) : await latestSnapshot();
+  if (!snap) fail(path, "No rates are published yet.");
+  const items = (await getItems(ticket.id)).filter((it) => it.stage === (melt ? "melt" : "quote"));
+  if (items.length === 0) fail(path, melt ? "Record the weight and purity after melting first." : "Add at least one item first.");
+  const total = sumPayout(snap!.config, items);
+  // The customer signs for the figures on screen. If they moved meanwhile, show the new quote first.
+  if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
+    fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
+  await tx(async (q) => {
+    await freezeQuotes(q, snap!.config, items);
+    await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", `Rs ${total.toLocaleString("en-IN")}`);
+    await q(
+      `update tickets set status = 'signed', snapshot_id = $1, total = $2, signature = $3,
+              signed_at = now(), verify_code = $4 where id = $5 and status = $6`,
+      [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id, ticket.status],
+    );
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+/** The customer accepts the counter figures as an estimate and agrees to the items being melted. */
+export async function acceptEstimate(form: FormData) {
+  const { user, ticket, path } = await openTicket(form);
+  const signature = readSignature(form, path);
   const snap = await latestSnapshot();
   if (!snap) fail(path, "No rates are published yet.");
   const items = await getItems(ticket.id);
   if (items.length === 0) fail(path, "Add at least one item first.");
-  const calcs = items.map((it) => quoteItem(snap!.config, { netWeight: it.net_weight, purity: it.purity }));
-  const total = calcs.reduce((s, c) => s + c.payout, 0);
-  // The customer signs for the figures on screen. If rates moved meanwhile, show the new quote first.
-  if (snap!.id !== shownSnapshot || total !== shownTotal)
-    fail(path, "Rates changed while this ticket was open. Review the updated quote and sign again.");
+  const total = sumPayout(snap!.config, items);
+  if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
+    fail(path, "Rates changed while this ticket was open. Review the updated estimate and sign again.");
   await tx(async (q) => {
-    for (let i = 0; i < items.length; i++)
-      await q("update ticket_items set calc = $1::text::jsonb, payout = $2 where id = $3", [
-        JSON.stringify(calcs[i]), calcs[i].payout, items[i].id,
-      ]);
+    await freezeQuotes(q, snap!.config, items);
+    await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}`);
     await q(
-      `update tickets set status = 'signed', snapshot_id = $1, total = $2, signature = $3,
-              signed_at = now(), verify_code = $4 where id = $5 and status = 'draft'`,
-      [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id],
+      `update tickets set status = 'melting', snapshot_id = $1, estimate_total = $2, estimate_signature = $3,
+              estimate_at = now() where id = $4 and status = 'draft'`,
+      [snap!.id, total, signature, ticket.id],
     );
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+export async function declineTicket(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const melt = ticket.status === "melting";
+  const snap = melt ? await snapshotById(ticket.snapshot_id!) : await latestSnapshot();
+  const items = (await getItems(ticket.id)).filter((it) => it.stage === (melt ? "melt" : "quote"));
+  // Keep the offer the customer walked away from, so lost deals can be reviewed.
+  await tx(async (q) => {
+    const total = snap ? await freezeQuotes(q, snap.config, items) : null;
+    await logEvent(
+      q, ticket.id, user.id,
+      melt ? "Customer declined the final payout" : "Customer declined the quote",
+      total === null ? "" : `Offer was Rs ${total.toLocaleString("en-IN")}${melt ? ". Melted gold returned to the customer." : ""}`,
+    );
+    await q("update tickets set status = 'declined', snapshot_id = $1, total = $2 where id = $3", [snap?.id ?? null, total, ticket.id]);
   });
   revalidatePath(path);
   redirect(path);

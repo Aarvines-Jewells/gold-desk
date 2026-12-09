@@ -13,7 +13,9 @@ export default async function VerifyPage({ params }: { params: Promise<{ code: s
   const brand = await getBrand();
   if (!ticket)
     return <main className="mx-auto max-w-md p-6"><h1 className="text-xl font-bold text-red-700">Slip not found</h1><p className="mt-2">This code does not match any slip issued by {brand.brandName}.</p></main>;
-  const items = await getItems(ticket.id);
+  // For melted gold the slip is for the melt result, not the counter estimate.
+  const stage = ticket.estimate_at ? "melt" : "quote";
+  const items = (await getItems(ticket.id)).filter((it) => it.stage === stage);
   return (
     <main className="mx-auto max-w-md p-6">
       <p className="text-sm font-semibold text-green-700">Genuine slip</p>
