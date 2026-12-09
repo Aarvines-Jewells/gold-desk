@@ -17,6 +17,8 @@ Not built yet: KYC capture, payout recording, owner override PIN, lots and deale
 
 ## How a quote is calculated
 
+Gold content is 99.95% for 24K and karat / 24 x 99.95 for the rest (22K is 91.62%).
+
 A tested purity is paid under the highest listed purity at or below it (80% is paid under the 18K rule).
 
 | Rule | Payout per gram |

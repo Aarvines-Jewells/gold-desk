@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react";
 import { publishRates } from "@/app/actions";
 import {
-  bandKeepPercent, bandPayoutPerGram, validateConfig,
+  bandKeepPercent, bandPayoutPerGram, finenessForKarat, validateConfig,
   type Band, type BandMode, type GlobalMode, type RateConfig,
 } from "@/lib/pricing";
 
@@ -114,7 +114,12 @@ export function RatesEditor({ initial }: { initial: RateConfig }) {
                 const ok = previewOk && Number.isFinite(band.fineness) && (band.mode === "inherit" || Number.isFinite(band.value));
                 return (
                   <tr key={i} className="border-b border-stone-100">
-                    <td className="td"><input aria-label="Karat" className="input w-20" type="number" step="0.5" min="1" max="24" value={b.karat} onChange={(e) => setBand(i, { karat: e.target.value })} /></td>
+                    <td className="td"><input aria-label="Karat" className="input w-20" type="number" step="0.5" min="1" max="24" value={b.karat} onChange={(e) => {
+                      // Fill the gold content from the karat unless the owner has typed their own figure.
+                      const auto = b.fineness === "" || num(b.fineness) === finenessForKarat(num(b.karat));
+                      const k = num(e.target.value);
+                      setBand(i, { karat: e.target.value, ...(auto && k > 0 && k <= 24 ? { fineness: String(finenessForKarat(k)) } : {}) });
+                    }} /></td>
                     <td className="td"><input aria-label={`${b.karat}K gold percent`} className="input w-24" type="number" step="0.01" min="0" max="100" value={b.fineness} onChange={(e) => setBand(i, { fineness: e.target.value })} /></td>
                     <td className="td">
                       <select aria-label={`${b.karat}K rule`} className="input min-w-48" value={b.mode} onChange={(e) => setBand(i, { mode: e.target.value as BandMode, value: "" })}>

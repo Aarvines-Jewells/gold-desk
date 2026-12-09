@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_BANDS, bandForPurity, bandKeepPercent, bandPayoutPerGram, quoteItem, validateConfig,
+  DEFAULT_BANDS, bandForPurity, finenessForKarat, bandKeepPercent, bandPayoutPerGram, quoteItem, validateConfig,
   type RateConfig,
 } from "./pricing.ts";
 
@@ -17,7 +17,7 @@ const withBand = (karat: number, patch: object) =>
 test("global percent rule sets every band", () => {
   const c = cfg();
   const k22 = c.bands.find((b) => b.karat === 22)!;
-  assert.equal(bandPayoutPerGram(c, k22), 11620.74); // 13215 * 0.916 * 0.96
+  assert.equal(bandPayoutPerGram(c, k22), 11623.28); // 13215 * 0.9162 * 0.96
   assert.equal(bandKeepPercent(c, k22), 4);
 });
 
@@ -31,21 +31,21 @@ test("global tunch rule deducts points from purity", () => {
 test("a single band can override the global rule", () => {
   const c = withBand(18, { mode: "tunch", value: 3 });
   const k18 = c.bands.find((b) => b.karat === 18)!;
-  assert.equal(bandPayoutPerGram(c, k18), 9514.8); // 13215 * 72%
+  assert.equal(bandPayoutPerGram(c, k18), 9509.51); // 13215 * (74.96 - 3)%
   const k22 = c.bands.find((b) => b.karat === 22)!;
-  assert.equal(bandPayoutPerGram(c, k22), 11620.74); // untouched
+  assert.equal(bandPayoutPerGram(c, k22), 11623.28); // untouched
 });
 
 test("fixed rate scales with tested purity inside the band", () => {
   const c = withBand(22, { mode: "fixed", value: 11000 });
-  assert.equal(quoteItem(c, { netWeight: 10, purity: 91.6 }).payout, 110000);
-  assert.equal(quoteItem(c, { netWeight: 10, purity: 93 }).payout, Math.round((10 * 11000 * 93) / 91.6));
+  assert.equal(quoteItem(c, { netWeight: 10, purity: 91.62 }).payout, 110000);
+  assert.equal(quoteItem(c, { netWeight: 10, purity: 93 }).payout, Math.round((10 * 11000 * 93) / 91.62));
 });
 
 test("tested purity is paid under the highest band at or below it", () => {
   const c = cfg();
-  assert.equal(bandForPurity(c, 91.6).karat, 22);
-  assert.equal(bandForPurity(c, 91.59).karat, 21);
+  assert.equal(bandForPurity(c, 91.62).karat, 22);
+  assert.equal(bandForPurity(c, 91.61).karat, 21);
   assert.equal(bandForPurity(c, 80).karat, 18);
   assert.equal(bandForPurity(c, 20).karat, 9); // below the lowest band
   assert.equal(bandForPurity(c, 100).karat, 24);
@@ -76,4 +76,11 @@ test("config validation", () => {
   const dup = cfg();
   dup.bands.push({ ...dup.bands[0] });
   assert.match(validateConfig(dup)!, /twice/);
+});
+
+test("gold content scales from 24K = 99.95%", () => {
+  assert.equal(finenessForKarat(24), 99.95);
+  assert.equal(finenessForKarat(23), 95.79);
+  assert.equal(finenessForKarat(22), 91.62);
+  assert.equal(finenessForKarat(18), 74.96);
 });

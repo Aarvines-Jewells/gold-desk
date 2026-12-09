@@ -11,10 +11,11 @@ type Driver = { query: Query; tx: <T>(fn: (q: Query) => Promise<T>) => Promise<T
 
 async function connect(): Promise<Driver> {
   let driver: Driver;
-  const url = process.env.DATABASE_URL;
+  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (url) {
     const postgres = (await import("postgres")).default;
-    const sql = postgres(url, { max: 5 });
+    // prepare:false keeps it compatible with pooled (PgBouncer) connection strings.
+    const sql = postgres(url, { max: 3, idle_timeout: 20, prepare: false, onnotice: () => {} });
     type Runner = { unsafe: (t: string, p?: never[]) => Promise<unknown> };
     const run = (s: Runner): Query =>
       (async (text: string, params: unknown[] = []) => (await s.unsafe(text, params as never[])) as unknown[]) as Query;
@@ -22,7 +23,8 @@ async function connect(): Promise<Driver> {
       query: run(sql as unknown as Runner),
       tx: (fn) => sql.begin((t) => fn(run(t as unknown as Runner))) as unknown as Promise<never>,
     };
-    await sql.unsafe(SCHEMA);
+    // One implicit transaction; the lock stops two instances starting at once from colliding.
+    await sql.unsafe("select pg_advisory_xact_lock(771001);" + SCHEMA);
   } else {
     if (process.env.NODE_ENV === "production" && !process.env.ALLOW_LOCAL_DB)
       throw new Error("DATABASE_URL is required in production");

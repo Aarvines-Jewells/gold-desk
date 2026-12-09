@@ -23,10 +23,13 @@ export type RateConfig = {
 
 export type Rule = { mode: "percent" | "tunch" | "fixed"; value: number };
 
-export const DEFAULT_BANDS: Band[] = [
-  [24, 99.9], [23, 95.8], [22, 91.6], [21, 87.5], [20, 83.3], [18, 75.0],
-  [17, 70.8], [16, 66.6], [14, 58.5], [12, 50.0], [10, 41.7], [9, 37.5],
-].map(([karat, fineness]) => ({ karat, fineness, mode: "inherit" as const, value: null, visible: true }));
+/** Gold content of 24K metal, in percent. Other karats scale from it: karat / 24 x 99.95. */
+export const FINENESS_24K = 99.95;
+export const finenessForKarat = (karat: number) => Math.round((karat / 24) * FINENESS_24K * 100) / 100;
+
+export const DEFAULT_BANDS: Band[] = [24, 23, 22, 21, 20, 18, 17, 16, 14, 12, 10, 9].map((karat) => ({
+  karat, fineness: finenessForKarat(karat), mode: "inherit" as const, value: null, visible: true,
+}));
 
 export function ruleFor(cfg: RateConfig, band: Band): Rule {
   if (band.mode === "inherit" || band.value === null) return { ...cfg.global };
