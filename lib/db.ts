@@ -11,7 +11,12 @@ type Driver = { query: Query; tx: <T>(fn: (q: Query) => Promise<T>) => Promise<T
 
 async function connect(): Promise<Driver> {
   let driver: Driver;
-  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  // Vercel's database add-ons can be installed with a custom prefix (for example STORAGE_).
+  const url =
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.STORAGE_DATABASE_URL ||
+    process.env.STORAGE_POSTGRES_URL;
   if (url) {
     const postgres = (await import("postgres")).default;
     // prepare:false keeps it compatible with pooled (PgBouncer) connection strings.
