@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
-import { acceptEstimate, approveVariance, declineTicket, reviewFlags, saveFlags, signTicket, updateCustomer } from "@/app/actions";
+import { acceptEstimate, approveVariance, declineTicket, holdRate, releaseHold, reviewFlags, saveFlags, signTicket, updateCustomer } from "@/app/actions";
+import { VisitForm } from "@/components/VisitForm";
 import { CustomerFields } from "@/components/CustomerFields";
 import { CustodyCard } from "@/components/CustodyCard";
 import { DisputeCard } from "@/components/DisputeCard";
@@ -16,7 +17,7 @@ import { SignaturePad } from "@/components/SignaturePad";
 import { SubmitButton } from "@/components/SubmitButton";
 import { CAN_PAY, CAN_WRITE_TICKETS, SENIOR, requireUser } from "@/lib/auth";
 import {
-  cashPaid, earlierKyc, getBrand, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames, latestSnapshot,
+  cashPaid, draftSnapshot, earlierKyc, getBrand, holdActive, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames,
   listDevices, otherTicketsForPhone, snapshotById, type Item,
 } from "@/lib/data";
 import { getDisputes, invoicesFor, lotOfTicket } from "@/lib/books-data";
@@ -24,7 +25,7 @@ import { query } from "@/lib/db";
 import { inr, inr2, when } from "@/lib/format";
 import { averagePurity, changePercent, stageTotals } from "@/lib/melt";
 import { quoteItem, type ItemQuote, type RateConfig } from "@/lib/pricing";
-import { FLAGS, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
+import { FLAGS, extraTestProblem, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
 
 const STATUS_TEXT = {
   draft: "draft",
@@ -51,7 +52,7 @@ export default async function TicketPage({
   const [items, snap, brand, events, samePhone, kyc, payments, held, devices, custody] = await Promise.all([
     getItems(ticket.id),
     // A draft follows today's rates. Everything later uses the rates the customer agreed to.
-    status === "draft" ? latestSnapshot() : ticket.snapshot_id ? snapshotById(ticket.snapshot_id) : null,
+    status === "draft" ? draftSnapshot(ticket) : ticket.snapshot_id ? snapshotById(ticket.snapshot_id) : null,
     getBrand(),
     getEvents(ticket.id),
     otherTicketsForPhone(ticket),
@@ -104,6 +105,16 @@ export default async function TicketPage({
     melt: status === "melting" ? { dropPercent: drop, threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null } : undefined,
   });
   if (disputeOpen) blockers.push("A dispute is open. The owner or a manager must close it first.");
+  const testProblem = status === "draft"
+    ? extraTestProblem(quoteItems.map((it, i) => ({ ...it, payout: quoteQuotes[i]?.payout ?? 0 })), brand.extraTestValue) : null;
+  if (testProblem) blockers.push(testProblem);
+  const visitPending = status === "draft" && ticket.visit_type === "doorstep" && !ticket.visit_started_at;
+  const holdRunning = status === "draft" && holdActive(ticket);
+  const holdOver = status === "draft" && ticket.hold_until !== null && !holdRunning;
+  const meltFee = status === "draft" ? brand.meltFee : ticket.melt_fee ?? 0;
+  const receipt = ticket.verify_code
+    ? `${brand.brandName}: we bought your gold on ticket ${ticket.number} for ${inr(ticket.total ?? 0)}. Check this record any time: ${origin}/v/${ticket.verify_code}${brand.phone ? ` . Questions or complaints: ${brand.phone}` : ""}`
+    : "";
   const blockerNote = (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
       <p className="font-semibold">The customer cannot sign yet:</p>
@@ -128,11 +139,13 @@ export default async function TicketPage({
             {ticket.verify_code && (
               <a
                 className="btn-ghost" target="_blank" rel="noreferrer"
-                href={`https://wa.me/91${phoneKey(ticket.phone)}?text=${encodeURIComponent(
-                  `${brand.brandName}: we bought your gold on ticket ${ticket.number} for ${inr(ticket.total ?? 0)}. Check this record any time: ${origin}/v/${ticket.verify_code}`)}`}
+                href={`https://wa.me/91${phoneKey(ticket.phone)}?text=${encodeURIComponent(receipt)}`}
               >
                 Send receipt on WhatsApp
               </a>
+            )}
+            {ticket.verify_code && (
+              <a className="btn-ghost" href={`sms:+91${phoneKey(ticket.phone)}?body=${encodeURIComponent(receipt)}`}>Send receipt by SMS</a>
             )}
           </div>
         )}
@@ -149,6 +162,24 @@ export default async function TicketPage({
         <p role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm font-semibold text-red-900">
           A person with this name is on the hold list. Check the ID carefully and ask the owner before buying.
         </p>
+      )}
+
+      {ticket.visit_type === "doorstep" && (visitPending ? canWrite : ticket.visit_started_at !== null) && (
+        <section className="card mb-4" id="visit">
+          <h2 className="mb-2 font-semibold">Doorstep visit</h2>
+          {visitPending ? <VisitForm ticketId={ticket.id} address={ticket.address} /> : (
+            <p className="text-sm">
+              Started {when(ticket.visit_started_at!)}.{" "}
+              {ticket.visit_lat !== null && ticket.visit_lng !== null ? (
+                <>
+                  Location {ticket.visit_lat.toFixed(5)}, {ticket.visit_lng.toFixed(5)}{ticket.visit_accuracy ? `, within ${ticket.visit_accuracy} m` : ""}.{" "}
+                  <a className="text-amber-800 underline" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${ticket.visit_lat},${ticket.visit_lng}`}>Open in Maps</a>
+                </>
+              ) : <span className="font-semibold text-red-700">No location recorded: {ticket.visit_no_location}.</span>}
+              {senior && ticket.visit_selfie && <> · <a className="text-amber-800 underline" target="_blank" href={`/app/files/${ticket.visit_selfie}`}>Photo with the customer</a></>}
+            </p>
+          )}
+        </section>
       )}
 
       {status !== "void" && status !== "declined" || kyc ? (
@@ -216,6 +247,22 @@ export default async function TicketPage({
           removableOn={status === "draft" && canWrite ? ticket.id : undefined}
           empty="No items yet."
         />
+        {holdRunning && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <p>These rates are held for the customer until <span className="font-semibold">{when(ticket.hold_until!)}</span>. After that the ticket goes back to the rates of the day.</p>
+            {senior && (
+              <form action={releaseHold}><input type="hidden" name="ticket_id" value={ticket.id} /><SubmitButton className="btn-ghost" pendingText="Saving…">End the hold now</SubmitButton></form>
+            )}
+          </div>
+        )}
+        {holdOver && <p className="mt-3 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-sm">The rate hold ended {when(ticket.hold_until!)}. This quote is on the rates published now.</p>}
+        {status === "draft" && canWrite && brand.holdHours > 0 && ticket.hold_until === null && quoteItems.length > 0 && snap && (
+          <form action={holdRate} className="mt-3 flex flex-wrap items-center gap-2 border-t border-stone-200 pt-3">
+            <input type="hidden" name="ticket_id" value={ticket.id} />
+            <p className="text-sm text-stone-600">Customer wants to think it over? Keep these rates for {brand.holdHours} hours. Nothing is melted or bought until they come back and sign.</p>
+            <SubmitButton className="btn-ghost" pendingText="Saving…">Hold these rates for {brand.holdHours} hours</SubmitButton>
+          </form>
+        )}
         {melted && ticket.estimate_at && (
           <p className="mt-2 text-sm text-stone-600">Estimate accepted and melting agreed {when(ticket.estimate_at)}. These figures can no longer be changed.</p>
         )}
@@ -319,10 +366,12 @@ export default async function TicketPage({
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
               No scale with a verification certificate in date is registered, so nothing can be weighed. {user.role === "owner" ? "Renew or add a scale in Settings." : "Tell the owner."}
             </p>
+          ) : visitPending ? (
+            <p className="text-sm text-stone-600">Start the doorstep visit above first.</p>
           ) : status === "melting" && !custody.some((c) => c.type === "sealed") ? (
             <p className="text-sm text-stone-600">Record the sealed bag number under Custody above first.</p>
           ) : (
-            <ItemForm key={items.length} ticketId={ticket.id} melt={status === "melting"} scales={usableScales} xrfs={usableXrfs} />
+            <ItemForm key={items.length} ticketId={ticket.id} melt={status === "melting"} scales={usableScales} xrfs={usableXrfs} extraTestValue={brand.extraTestValue} />
           )}
         </section>
       )}
@@ -338,11 +387,13 @@ export default async function TicketPage({
             <input type="hidden" name="ticket_id" value={ticket.id} />
             <input type="hidden" name="snapshot_id" value={snap.id} />
             <input type="hidden" name="total" value={quoteTotal} />
+            <input type="hidden" name="melt_fee" value={brand.meltFee} />
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" name="declaration" required className="mt-1 size-4" />
               <span>
                 I declare that I am the lawful owner of these items, that they are not stolen or pledged, and that I accept the weights, purity and amount shown above.
                 If the items are melted, I understand that melting cannot be undone and that the final payout will be based on the weight and purity after melting, which may be lower than this estimate.
+                {brand.meltFee > 0 && <> If I refuse the final payout after melting, I will take back the melted gold and pay a melting charge of {inr(brand.meltFee)}.</>}
               </span>
             </label>
             <SignaturePad />
@@ -399,9 +450,20 @@ export default async function TicketPage({
                   The melted gold, {fin.weight.toFixed(3)} g, goes back to the customer and the ticket is closed. The customer signs below for what they received.
                 </p>
                 <div><label className="label" htmlFor="refuse_reason">Why the customer refused</label><input className="input" id="refuse_reason" name="reason" required minLength={5} maxLength={300} /></div>
+                {meltFee > 0 && (
+                  <fieldset className="rounded-lg border border-stone-200 p-3 text-sm">
+                    <legend className="px-1 font-medium">Melting charge of {inr(meltFee)}, agreed when the estimate was signed</legend>
+                    <label className="mr-4 inline-flex items-center gap-2"><input type="radio" name="fee_action" value="collected" required /> Collected</label>
+                    <label className="inline-flex items-center gap-2"><input type="radio" name="fee_action" value="waived" required /> Waived (owner or manager only)</label>
+                    <div className="mt-2 max-w-48">
+                      <label className="label" htmlFor="fee_mode">Paid by</label>
+                      <select className="input" id="fee_mode" name="fee_mode"><option value="cash">Cash</option><option value="upi">UPI</option></select>
+                    </div>
+                  </fieldset>
+                )}
                 <label className="flex items-start gap-2 text-sm">
                   <input type="checkbox" name="declaration" required className="mt-1 size-4" />
-                  <span>I have received my melted gold, {fin.weight.toFixed(3)} g, back from {brand.brandName}, and no money was paid to me.</span>
+                  <span>I have received my melted gold, {fin.weight.toFixed(3)} g, back from {brand.brandName}, and no money was paid to me{meltFee > 0 ? `. Any melting charge I paid is recorded above` : ""}.</span>
                 </label>
                 <SignaturePad />
                 <SubmitButton className="btn-ghost" pendingText="Saving…">Hand the gold back and close the ticket</SubmitButton>

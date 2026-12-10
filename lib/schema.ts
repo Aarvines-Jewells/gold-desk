@@ -473,4 +473,63 @@ create table if not exists str_log (
 drop trigger if exists str_frozen on str_log;
 create trigger str_frozen before update or delete on str_log
   for each row execute function gd_append_only();
+
+-- ---------- Phase 2, second part: doorstep visits, rate holds, extra tests, melting charge ----------
+
+alter table files drop constraint if exists files_kind_check;
+alter table files add constraint files_kind_check check (kind in ('id_image','customer_photo','item_photo','visit_selfie'));
+
+-- A doorstep visit starts with where the agent is and a photo of the agent with the customer.
+alter table tickets add column if not exists visit_started_at timestamptz;
+alter table tickets add column if not exists visit_lat double precision;
+alter table tickets add column if not exists visit_lng double precision;
+alter table tickets add column if not exists visit_accuracy double precision;
+alter table tickets add column if not exists visit_no_location text;
+alter table tickets add column if not exists visit_selfie integer references files(id);
+
+-- A rate hold keeps one published set of rates for a draft ticket until hold_until.
+alter table tickets add column if not exists hold_snapshot_id integer references rate_snapshots(id);
+alter table tickets add column if not exists hold_until timestamptz;
+alter table tickets add column if not exists hold_by integer references users(id);
+
+-- The melting charge the customer agreed to when accepting the estimate. Null or 0: no charge was agreed.
+alter table tickets add column if not exists melt_fee integer;
+
+-- Density and cut tests on an item, for high-value pieces.
+alter table ticket_items add column if not exists extra_tests jsonb;
+
+alter table disputes add column if not exists fee_charged integer not null default 0;
+alter table disputes add column if not exists fee_mode text;
+
+create or replace function gd_ticket_frozen() returns trigger language plpgsql as $$
+begin
+  if old.status in ('signed','declined','void') then
+    raise exception 'Ticket % is % and can no longer be changed', old.number, old.status;
+  end if;
+  if tg_op = 'DELETE' then
+    if old.status <> 'draft' then
+      raise exception 'Ticket % cannot be deleted', old.number;
+    end if;
+    return old;
+  end if;
+  if old.visit_started_at is not null and (
+       new.visit_started_at is distinct from old.visit_started_at
+       or new.visit_lat is distinct from old.visit_lat
+       or new.visit_lng is distinct from old.visit_lng
+       or new.visit_selfie is distinct from old.visit_selfie) then
+    raise exception 'The start of the visit on ticket % cannot be changed', old.number;
+  end if;
+  if old.status = 'melting' and (
+       new.status not in ('melting','signed','declined')
+       or new.estimate_total is distinct from old.estimate_total
+       or new.estimate_signature is distinct from old.estimate_signature
+       or new.estimate_at is distinct from old.estimate_at
+       or new.snapshot_id is distinct from old.snapshot_id
+       or new.melt_fee is distinct from old.melt_fee
+       or new.customer_name is distinct from old.customer_name
+       or new.phone is distinct from old.phone) then
+    raise exception 'The accepted estimate on ticket % cannot be changed', old.number;
+  end if;
+  return new;
+end $$;
 `;

@@ -189,3 +189,64 @@ export function readingStats(readings: number[]): { mean: number; spread: number
   const mean = Math.round((readings.reduce((s, r) => s + r, 0) / readings.length) * 100) / 100;
   return { mean, spread: Math.round((Math.max(...readings) - Math.min(...readings)) * 100) / 100 };
 }
+
+// ---------- extra tests on high-value items ----------
+
+export type ExtraTests = {
+  /** Weight of the item hanging in water, in grams. With the dry weight this gives its density. */
+  waterWeight?: number;
+  density?: number;
+  cut?: "pass" | "fail";
+  note?: string;
+};
+
+/** Density from a dry weight and the weight read while the item hangs in water. */
+export const densityOf = (dry: number, inWater: number) => Math.round((dry / (dry - inWater)) * 100) / 100;
+
+/**
+ * The lowest density solid gold of this purity can have, taking copper (the lightest common alloy metal) as the rest.
+ * Stones, hollow parts and solder lower the reading, so a low figure is a reason to look closer, not proof.
+ */
+export const minDensity = (purity: number) => Math.round((1 / (purity / 100 / 19.32 + (1 - purity / 100) / 8.96)) * 100) / 100;
+
+export const densityLow = (purity: number, density: number) => density < minDensity(purity) * 0.97;
+
+/** What still has to be tested before a set of items can be quoted. `threshold` 0 switches the rule off. */
+export function extraTestProblem(
+  items: { description: string; payout: number; readings: number[] | null; purity_source: string; extra_tests: ExtraTests | null }[],
+  threshold: number,
+): string | null {
+  if (!(threshold > 0)) return null;
+  for (const it of items) {
+    const t = it.extra_tests;
+    if (t?.cut === "fail") return `${it.description} failed the cut test. Remove it from the ticket: it cannot be bought.`;
+    if (it.payout < threshold) continue;
+    const limit = `Rs ${threshold.toLocaleString("en-IN")}`;
+    if (it.purity_source === "xrf" && (it.readings?.length ?? 0) < 2)
+      return `${it.description} is quoted above ${limit}, so it needs XRF readings at two or more points. Remove it and add it again with the readings.`;
+    if (!t || (t.density === undefined && t.cut === undefined))
+      return `${it.description} is quoted above ${limit}, so it needs a density test or a cut test. Remove it and add it again with the test.`;
+  }
+  return null;
+}
+
+// ---------- bank statement check ----------
+
+export type StatementMatch = "matched" | "amount_differs" | "missing";
+
+/**
+ * Looks for each bank reference in the text of a bank statement export.
+ * A payment is matched when one line holds both its reference and its amount.
+ */
+export function matchStatement(statement: string, payments: { utr: string; amount: number }[]): StatementMatch[] {
+  const lines = statement.split(/\r?\n/).map((l) => l.toUpperCase());
+  return payments.map((p) => {
+    const ref = p.utr.trim().toUpperCase();
+    if (ref.length < 6) return "missing";
+    const hits = lines.filter((l) => l.includes(ref));
+    if (hits.length === 0) return "missing";
+    const has = (l: string) =>
+      (l.replace(/(\d),(?=\d)/g, "$1").match(/\d+(?:\.\d+)?/g) ?? []).some((n) => Math.abs(Number(n) - p.amount) < 0.005);
+    return hits.some(has) ? "matched" : "amount_differs";
+  });
+}

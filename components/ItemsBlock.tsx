@@ -2,7 +2,7 @@ import { removeItem } from "@/app/actions";
 import type { Item } from "@/lib/data";
 import { inr, inr2 } from "@/lib/format";
 import { describeRule, type ItemQuote } from "@/lib/pricing";
-import { readingStats } from "@/lib/rules";
+import { densityLow, minDensity, readingStats } from "@/lib/rules";
 
 const TESTED: Record<Item["purity_source"], string> = { xrf: "XRF", hallmark: "hallmark", touchstone: "touchstone" };
 
@@ -40,12 +40,21 @@ export function ItemsBlock({
   const Proof = ({ it }: { it: Item }) => {
     const r = it.readings ?? [];
     const spread = r.length > 1 ? readingStats(r).spread : 0;
-    if (it.weigh_2 === null && !it.photo_file && r.length < 2) return null;
+    const x = it.extra_tests;
+    if (it.weigh_2 === null && !it.photo_file && r.length < 2 && !x) return null;
     return (
       <p className="mt-1 text-xs text-stone-500">
         {it.weigh_2 !== null && <>Second weighing {it.weigh_2.toFixed(3)} g{it.scale_label ? ` on ${it.scale_label}` : ""}. </>}
         {r.length > 1 && <>Readings {r.map((x) => x.toFixed(2)).join(", ")}%{it.xrf_label ? ` on ${it.xrf_label}` : ""}. </>}
         {spread > readingSpread && <span className="font-semibold text-red-700">Readings are {spread.toFixed(2)} points apart: test again. </span>}
+        {x?.density !== undefined && (
+          densityLow(it.purity, x.density)
+            ? <span className="font-semibold text-red-700">Density {x.density.toFixed(2)}, below the {minDensity(it.purity).toFixed(2)} expected for solid gold of this purity: look closer and record a red flag. </span>
+            : <>Density {x.density.toFixed(2)} (about {minDensity(it.purity).toFixed(2)} or more expected). </>
+        )}
+        {x?.cut === "pass" && <>Cut test passed. </>}
+        {x?.cut === "fail" && <span className="font-semibold text-red-700">Cut test FAILED: different metal inside. </span>}
+        {x?.note && <>{x.note}. </>}
         {it.photo_file && <a className="text-amber-800 underline" href={`/app/files/${it.photo_file}`} target="_blank">Photo</a>}
       </p>
     );

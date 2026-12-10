@@ -7,11 +7,11 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
-import { DEFAULT_BRAND, getBrand, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { DEFAULT_BRAND, draftSnapshot, getBrand, holdActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
 import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
 import { quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
-import { FLAGS, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable } from "@/lib/rules";
+import { FLAGS, densityOf, extraTestProblem, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type ExtraTests } from "@/lib/rules";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 // ---------- login ----------
@@ -103,6 +103,9 @@ export async function saveBrand(form: FormData) {
   if (!(n("gstRate") >= 0 && n("gstRate") <= 28)) fail("/app/settings", "The GST rate is a percentage between 0 and 28.");
   if (!/^[0-9]{4,8}$/.test(s("hsnBullion", 8)) || !/^[0-9]{4,8}$/.test(s("hsnJewellery", 8))) fail("/app/settings", "An HSN code is 4 to 8 digits.");
   if (!/^[A-Za-z0-9]{1,6}$/.test(s("invoicePrefix", 6))) fail("/app/settings", "The invoice prefix is 1 to 6 letters or digits.");
+  if (!(n("holdHours") >= 0 && n("holdHours") <= 72)) fail("/app/settings", "A rate hold lasts between 0 and 72 hours. 0 switches it off.");
+  if (!(n("extraTestValue") >= 0)) fail("/app/settings", "Enter the item value above which extra tests are needed, or 0 to switch the rule off.");
+  if (!(n("meltFee") >= 0 && n("meltFee") <= 100000)) fail("/app/settings", "Enter a melting charge between 0 and 1,00,000 rupees.");
   if (form.get("gstConfirmed") === "on" && !gstin) fail("/app/settings", "Enter the business GSTIN before switching on GST invoices.");
   const value: Brand = {
     brandName: s("brandName", 60),
@@ -121,6 +124,9 @@ export async function saveBrand(form: FormData) {
     hsnJewellery: s("hsnJewellery", 8),
     invoicePrefix: s("invoicePrefix", 6).toUpperCase(),
     gstConfirmed: form.get("gstConfirmed") === "on",
+    holdHours: Math.round(n("holdHours")),
+    extraTestValue: Math.round(n("extraTestValue")),
+    meltFee: Math.round(n("meltFee")),
   };
   const before = await getBrand();
   const changed = (Object.keys(value) as (keyof Brand)[])
@@ -262,7 +268,16 @@ const MAX_WEIGHT = 5000;
 
 export type ItemFormState = { error: string; values: Record<string, string> } | null;
 
-const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id"];
+const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id", "water_weight", "cut_test", "test_note"];
+
+/** Reads a photo sent by PhotoInput. Null when it is missing or not a JPEG of a sane size. */
+function readJpeg(raw: FormDataEntryValue | null) {
+  const photo = String(raw ?? ""), prefix = "data:image/jpeg;base64,";
+  if (!photo.startsWith(prefix) || photo.length > 900_000) return null;
+  const b64 = photo.slice(prefix.length), bytes = Buffer.from(b64, "base64");
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  return { b64, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
 
 export async function addItem(_prev: ItemFormState, form: FormData): Promise<ItemFormState> {
   const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
@@ -272,6 +287,8 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
     return { error, values };
   };
   const melt = ticket.status === "melting";
+  if (!melt && ticket.visit_type === "doorstep" && !ticket.visit_started_at)
+    return back("Start the doorstep visit first: record where you are and take the photo with the customer.");
   const description = String(form.get("description") ?? "").trim();
   const gross = Number(form.get("gross_weight"));
   const second = Number(form.get("weigh_2"));
@@ -313,12 +330,23 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
     xrfId = xrf.id;
   }
 
-  const photo = String(form.get("item_photo") ?? "");
-  const prefix = "data:image/jpeg;base64,";
-  if (!photo) return back(melt ? "Take a photo of the melted bar on the scale." : "Take a photo of the item on the scale.");
-  if (!photo.startsWith(prefix) || photo.length > 900_000) return back("The photo could not be read. Take it again.");
-  const b64 = photo.slice(prefix.length), bytes = Buffer.from(b64, "base64");
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return back("The photo could not be read. Take it again.");
+  // Density and cut tests, for pieces worth enough that a plated or filled fake would hurt.
+  const extra: ExtraTests = {};
+  if (!melt) {
+    const water = String(form.get("water_weight") ?? "").trim(), cut = String(form.get("cut_test") ?? ""), note = String(form.get("test_note") ?? "").trim().slice(0, 200);
+    if (water) {
+      const w = Number(water), dry = gross - deduct;
+      if (!(w > 0 && w < dry)) return back("The weight in water must be more than 0 and less than the net weight.");
+      extra.waterWeight = w;
+      extra.density = densityOf(dry, w);
+    }
+    if (cut === "pass" || cut === "fail") extra.cut = cut;
+    if (note) extra.note = note;
+  }
+
+  if (!form.get("item_photo")) return back(melt ? "Take a photo of the melted bar on the scale." : "Take a photo of the item on the scale.");
+  const jpeg = readJpeg(form.get("item_photo"));
+  if (!jpeg) return back("The photo could not be read. Take it again.");
 
   const { mean: purity, spread } = readingStats(readings);
   const d = { description, gross_weight: gross, deduct_weight: deduct, purity };
@@ -326,16 +354,17 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
     const [{ id: fileId }] = await q<{ id: number }>(
       `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
        values ($1, 'item_photo', 'image/jpeg', decode($2, 'base64'), $3, $4, (now() + interval '8 years')::date, $5) returning id`,
-      [ticket.id, b64, bytes.length, createHash("sha256").update(bytes).digest("hex"), user.id],
+      [ticket.id, jpeg.b64, jpeg.size, jpeg.sha256, user.id],
     );
     await q(
       `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source, stage,
-                                 weigh_2, scale_id, xrf_id, readings, photo_file)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12)`,
-      [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote", second, scaleId, xrfId, JSON.stringify(readings), fileId],
+                                 weigh_2, scale_id, xrf_id, readings, photo_file, extra_tests)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12,$13::text::jsonb)`,
+      [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote", second, scaleId, xrfId, JSON.stringify(readings), fileId,
+        Object.keys(extra).length > 0 ? JSON.stringify(extra) : null],
     );
     await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added",
-      `${itemLine(d)}, tested by ${source}${readings.length > 1 ? ` (${readings.length} readings, ${spread.toFixed(2)} points apart)` : ""}, second weighing ${second.toFixed(3)} g`);
+      `${itemLine(d)}, tested by ${source}${readings.length > 1 ? ` (${readings.length} readings, ${spread.toFixed(2)} points apart)` : ""}, second weighing ${second.toFixed(3)} g${extra.density ? `, density ${extra.density}` : ""}${extra.cut ? `, cut test ${extra.cut === "pass" ? "passed" : "FAILED"}` : ""}`);
     // A changed melt result has to be looked at again.
     if (melt) await q("update tickets set variance_approved_by = null, variance_note = null where id = $1", [ticket.id]);
   });
@@ -379,6 +408,13 @@ async function freezeQuotes(q: Query, config: RateConfig, items: Item[]) {
 const sumPayout = (config: RateConfig, items: Item[]) =>
   items.reduce((s, it) => s + quoteItem(config, { netWeight: it.net_weight, purity: it.purity }).payout, 0);
 
+/** Stops a quote while a high-value item still lacks its density or cut test. */
+function mustPassExtraTests(path: string, config: RateConfig, items: Item[], threshold: number) {
+  const problem = extraTestProblem(
+    items.map((it) => ({ ...it, payout: quoteItem(config, { netWeight: it.net_weight, purity: it.purity }).payout })), threshold);
+  if (problem) fail(path, problem);
+}
+
 /** How far the pure gold fell between the counter estimate and the melt result, in percent. */
 function meltDrop(all: Item[]) {
   const fine = (stage: Item["stage"]) => stageTotals(all.filter((it) => it.stage === stage), 0).fine;
@@ -408,13 +444,14 @@ export async function signTicket(form: FormData) {
   const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
   const melt = ticket.status === "melting";
   const signature = readSignature(form, path);
-  const snap = melt ? await snapshotById(ticket.snapshot_id!) : await latestSnapshot();
+  const snap = melt ? await snapshotById(ticket.snapshot_id!) : await draftSnapshot(ticket);
   if (!snap) fail(path, "No rates are published yet.");
   const all = await getItems(ticket.id);
   const items = all.filter((it) => it.stage === (melt ? "melt" : "quote"));
   if (items.length === 0) fail(path, melt ? "Record the weight and purity after melting first." : "Add at least one item first.");
   const total = sumPayout(snap!.config, items);
   await mustBeClearToSign(ticket, path, total, all, melt);
+  if (!melt) mustPassExtraTests(path, snap!.config, items, (await getBrand()).extraTestValue);
   // The customer signs for the figures on screen. If they moved meanwhile, show the new quote first.
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
@@ -435,21 +472,25 @@ export async function signTicket(form: FormData) {
 export async function acceptEstimate(form: FormData) {
   const { user, ticket, path } = await openTicket(form);
   const signature = readSignature(form, path);
-  const snap = await latestSnapshot();
+  const [snap, brand] = await Promise.all([draftSnapshot(ticket), getBrand()]);
   if (!snap) fail(path, "No rates are published yet.");
   const items = await getItems(ticket.id);
   if (items.length === 0) fail(path, "Add at least one item first.");
   const total = sumPayout(snap!.config, items);
   await mustBeClearToSign(ticket, path, total, items, false);
+  mustPassExtraTests(path, snap!.config, items, brand.extraTestValue);
+  // The melting charge is part of what the customer signs, so it must be the one shown on screen.
+  if (brand.meltFee !== Number(form.get("melt_fee") ?? 0))
+    fail(path, "The melting charge changed while this ticket was open. Review the terms and sign again.");
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "Rates changed while this ticket was open. Review the updated estimate and sign again.");
   await tx(async (q) => {
     await freezeQuotes(q, snap!.config, items);
-    await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}`);
+    await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}${brand.meltFee > 0 ? `. Melting charge of Rs ${brand.meltFee.toLocaleString("en-IN")} agreed if the final payout is refused` : ""}`);
     await q(
       `update tickets set status = 'melting', snapshot_id = $1, estimate_total = $2, estimate_signature = $3,
-              estimate_at = now() where id = $4 and status = 'draft'`,
-      [snap!.id, total, signature, ticket.id],
+              estimate_at = now(), melt_fee = $5 where id = $4 and status = 'draft'`,
+      [snap!.id, total, signature, ticket.id, brand.meltFee],
     );
   });
   revalidatePath(path);
@@ -459,25 +500,36 @@ export async function acceptEstimate(form: FormData) {
 export async function declineTicket(form: FormData) {
   const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
   const melt = ticket.status === "melting";
-  const snap = melt ? await snapshotById(ticket.snapshot_id!) : await latestSnapshot();
+  const snap = melt ? await snapshotById(ticket.snapshot_id!) : await draftSnapshot(ticket);
   const items = (await getItems(ticket.id)).filter((it) => it.stage === (melt ? "melt" : "quote"));
   // Melted gold cannot simply walk out: the customer signs for what was handed back.
   const handBack = melt && items.length > 0;
   const signature = handBack ? readSignature(form, path) : null;
   const reason = String(form.get("reason") ?? "").trim().slice(0, 300);
   if (handBack && reason.length < 5) fail(path, "Write why the customer refused the final payout.");
+  // A charge can only be taken if the customer agreed to it when signing the estimate.
+  const agreedFee = ticket.melt_fee ?? 0, feeChoice = String(form.get("fee_action") ?? ""), feeMode = String(form.get("fee_mode") ?? "");
+  let fee = 0;
+  if (feeChoice === "collected") {
+    if (!handBack || agreedFee <= 0) fail(path, "No melting charge was agreed when the customer signed the estimate, so none can be taken.");
+    if (!["cash", "upi"].includes(feeMode)) fail(path, "Choose how the melting charge was paid.");
+    fee = agreedFee;
+  } else if (handBack && agreedFee > 0) {
+    if (feeChoice !== "waived") fail(path, "Say whether the melting charge was collected or waived.");
+    if (!SENIOR.includes(user.role)) fail(path, "Only the owner or a manager can waive the melting charge.");
+  }
   const weight = items.reduce((s, it) => s + it.net_weight, 0);
   // Keep the offer the customer walked away from, so lost deals can be reviewed.
   await tx(async (q) => {
     if (handBack) {
       const [open] = await q<{ id: number }>("select id from disputes where ticket_id = $1 and resolution is null", [ticket.id]);
       if (open) {
-        await q("update disputes set resolution = 'returned', resolution_note = $1, return_signature = $2, resolved_by = $3, resolved_at = now() where id = $4",
-          [reason, signature, user.id, open.id]);
+        await q("update disputes set resolution = 'returned', resolution_note = $1, return_signature = $2, resolved_by = $3, resolved_at = now(), fee_charged = $5, fee_mode = $6 where id = $4",
+          [reason, signature, user.id, open.id, fee, fee > 0 ? feeMode : null]);
       } else {
         await q(
-          `insert into disputes (ticket_id, type, reason, resolution, resolution_note, return_signature, opened_by, resolved_by, resolved_at)
-           values ($1,'refused_after_melt',$2,'returned',$2,$3,$4,$4,now())`, [ticket.id, reason, signature, user.id]);
+          `insert into disputes (ticket_id, type, reason, resolution, resolution_note, return_signature, opened_by, resolved_by, resolved_at, fee_charged, fee_mode)
+           values ($1,'refused_after_melt',$2,'returned',$2,$3,$4,$4,now(),$5,$6)`, [ticket.id, reason, signature, user.id, fee, fee > 0 ? feeMode : null]);
       }
       await q("insert into custody_events (ticket_id, type, note, user_id) values ($1,'returned',$2,$3)",
         [ticket.id, `Melted gold, ${weight.toFixed(3)} g, handed back to the customer, who signed for it`, user.id]);
@@ -486,7 +538,7 @@ export async function declineTicket(form: FormData) {
     await logEvent(
       q, ticket.id, user.id,
       melt ? "Customer declined the final payout" : "Customer declined the quote",
-      total === null ? "" : `Offer was Rs ${total.toLocaleString("en-IN")}${handBack ? `. ${weight.toFixed(3)} g of melted gold returned; the customer signed for it. Reason: ${reason}` : melt ? ". Gold returned to the customer." : ""}`,
+      total === null ? "" : `Offer was Rs ${total.toLocaleString("en-IN")}${handBack ? `. ${weight.toFixed(3)} g of melted gold returned; the customer signed for it. ${fee > 0 ? `Melting charge Rs ${fee.toLocaleString("en-IN")} taken by ${feeMode}. ` : agreedFee > 0 ? "Melting charge waived. " : ""}Reason: ${reason}` : melt ? ". Gold returned to the customer." : ""}`,
     );
     await q("update tickets set status = 'declined', snapshot_id = $1, total = $2 where id = $3", [snap?.id ?? null, total, ticket.id]);
   });
@@ -534,6 +586,67 @@ export async function approveVariance(form: FormData) {
   await tx(async (q) => {
     await q("update tickets set variance_approved_by = $1, variance_note = $2 where id = $3", [user.id, note, ticket.id]);
     await logEvent(q, ticket.id, user.id, "Melt loss approved", `Pure gold fell ${drop.toFixed(2)}%. ${note}`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+// ---------- doorstep visits and rate holds ----------
+
+/** Starts a doorstep visit: where the agent is, and a photo of the agent with the customer. */
+export async function startVisit(form: FormData) {
+  const { user, ticket, path } = await openTicket(form);
+  if (ticket.visit_type !== "doorstep") fail(path, "This ticket is not a doorstep visit.");
+  if (ticket.visit_started_at) fail(path, "This visit has already been started.");
+  const lat = Number(form.get("lat")), lng = Number(form.get("lng")), accuracy = Number(form.get("accuracy"));
+  const located = form.get("lat") !== "" && form.get("lat") !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat !== 0 || lng !== 0);
+  const why = String(form.get("no_location") ?? "").trim().slice(0, 200);
+  if (!located && why.length < 5) fail(path, "Record your location, or write why the phone could not give one.");
+  if (form.get("id_holder") !== "on") fail(path, "Confirm that the person selling is the person on the ID. If not, do not buy.");
+  const jpeg = readJpeg(form.get("visit_selfie"));
+  if (!jpeg) fail(path, "Take the photo of yourself with the customer.");
+  await tx(async (q) => {
+    const [{ id: fileId }] = await q<{ id: number }>(
+      `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
+       values ($1, 'visit_selfie', 'image/jpeg', decode($2, 'base64'), $3, $4, (now() + interval '8 years')::date, $5) returning id`,
+      [ticket.id, jpeg!.b64, jpeg!.size, jpeg!.sha256, user.id],
+    );
+    await q(
+      "update tickets set visit_started_at = now(), visit_lat = $1, visit_lng = $2, visit_accuracy = $3, visit_no_location = $4, visit_selfie = $5 where id = $6",
+      [located ? lat : null, located ? lng : null, located && accuracy > 0 ? Math.round(accuracy) : null, located ? null : why, fileId, ticket.id],
+    );
+    await logEvent(q, ticket.id, user.id, "Doorstep visit started",
+      located ? `At ${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy > 0 ? `, within ${Math.round(accuracy)} m` : ""}. Photo with the customer taken` : `No location: ${why}. Photo with the customer taken`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+/** Keeps today's rates for this ticket for the number of hours the owner allows. Once per ticket. */
+export async function holdRate(form: FormData) {
+  const { user, ticket, path } = await openTicket(form);
+  const [brand, snap, items] = await Promise.all([getBrand(), latestSnapshot(), getItems(ticket.id)]);
+  if (!(brand.holdHours > 0)) fail(path, "Rate holds are switched off.");
+  if (ticket.hold_until) fail(path, "The rate has already been held once on this ticket.");
+  if (!snap) fail(path, "No rates are published yet.");
+  if (items.length === 0) fail(path, "Add at least one item first.");
+  const total = sumPayout(snap!.config, items);
+  await tx(async (q) => {
+    await q("update tickets set hold_snapshot_id = $1, hold_until = now() + make_interval(hours => $2), hold_by = $3 where id = $4 and status = 'draft'",
+      [snap!.id, brand.holdHours, user.id, ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Rate held", `For ${brand.holdHours} hours at the 24K rate of Rs ${snap!.config.marketRate}. Quote ${rupees(total)}`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+/** Ends a rate hold early. The ticket goes back to today's rates. */
+export async function releaseHold(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft"], SENIOR);
+  if (!holdActive(ticket)) fail(path, "There is no running rate hold on this ticket.");
+  await tx(async (q) => {
+    await q("update tickets set hold_until = now() where id = $1 and status = 'draft'", [ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Rate hold ended early");
   });
   revalidatePath(path);
   redirect(path);

@@ -8,8 +8,8 @@ type Choice = { id: number; label: string };
 
 /** Adds a weighed and tested item to a draft, or a melted bar to a ticket that is out for melting. */
 export function ItemForm({
-  ticketId, melt, scales, xrfs,
-}: { ticketId: number; melt: boolean; scales: Choice[]; xrfs: Choice[] }) {
+  ticketId, melt, scales, xrfs, extraTestValue = 0,
+}: { ticketId: number; melt: boolean; scales: Choice[]; xrfs: Choice[]; extraTestValue?: number }) {
   const [state, action, pending] = useActionState(addItem, null);
   const v = state?.values ?? {};
   return (
@@ -73,6 +73,30 @@ export function ItemForm({
             </div>
           )}
         </div>
+        {!melt && (
+          <details className="col-span-2 sm:col-span-6" key={"x" + JSON.stringify(v)} open={Boolean(v.water_weight || v.cut_test || v.test_note) || extraTestValue > 0}>
+            <summary className="cursor-pointer text-sm font-medium text-amber-800">
+              Extra tests{extraTestValue > 0 ? `: needed when this item is quoted at Rs ${extraTestValue.toLocaleString("en-IN")} or more` : " (optional)"}
+            </summary>
+            <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-6">
+              <div className="sm:col-span-2">
+                <label className="label" htmlFor="water_weight">Weight hanging in water (g)</label>
+                <input className="input" id="water_weight" name="water_weight" type="number" step="0.001" min="0.001" max="5000" inputMode="decimal" defaultValue={v.water_weight} />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="label" htmlFor="cut_test">Cut or file test</label>
+                <select className="input" id="cut_test" name="cut_test" defaultValue={v.cut_test ?? ""}>
+                  <option value="">Not done</option><option value="pass">Done: same metal inside</option><option value="fail">Done: different metal inside</option>
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="label" htmlFor="test_note">Note on the tests</label>
+                <input className="input" id="test_note" name="test_note" maxLength={200} defaultValue={v.test_note} />
+              </div>
+            </div>
+            <p className="mt-1 text-xs text-stone-500">The density test only works on a solid piece with no stones. Cut or file only with the customer&apos;s agreement.</p>
+          </details>
+        )}
         <div className="col-span-2 sm:col-span-3">
           <PhotoInput name="item_photo" label={melt ? "Photo of the bar on the scale" : "Photo of the item on the scale"} camera="environment" onFile={false} />
         </div>

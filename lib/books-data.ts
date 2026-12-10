@@ -125,12 +125,14 @@ export type Dispute = {
   reassay_purity: number | null; cost_bearer: "customer" | "shop" | "split" | null;
   resolution: "returned" | "renegotiated" | "upheld" | null; resolution_note: string | null; return_signature: string | null;
   opened_at: Date; opened_by_name: string; resolved_at: Date | null; resolved_by_name: string | null;
+  /** Melting charge taken when the gold was handed back, in rupees. */
+  fee_charged: number; fee_mode: string | null;
 };
 
 export const getDisputes = (ticketId: number, q: Query = query) =>
   q<Dispute>(
     `select d.id, d.ticket_id, d.type, d.reason, d.sample_id, d.sample_until::text, d.reassay_centre, d.reassay_requested_on::text,
-            d.reassay_purity::float8, d.cost_bearer, d.resolution, d.resolution_note, d.return_signature,
+            d.reassay_purity::float8, d.cost_bearer, d.resolution, d.resolution_note, d.return_signature, d.fee_charged, d.fee_mode,
             d.opened_at, o.name as opened_by_name, d.resolved_at, r.name as resolved_by_name
        from disputes d join users o on o.id = d.opened_by left join users r on r.id = d.resolved_by
       where d.ticket_id = $1 order by d.id`, [ticketId]);

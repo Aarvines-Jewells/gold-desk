@@ -55,6 +55,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <h1 className="mb-1 text-xl font-bold">Reports</h1>
+      <p className="mb-3 text-sm"><Link className="text-amber-800 underline" href="/app/reports/reconcile">Check payouts against a bank statement</Link></p>
       <p className="mb-4 text-sm text-stone-600">Signed purchases by the date the customer signed. Voided and declined tickets are left out of the totals and listed at the bottom.</p>
       <form className="mb-4 flex flex-wrap items-end gap-2">
         <div><label className="label" htmlFor="from">From</label><input className="input" id="from" name="from" type="date" defaultValue={f.from} /></div>

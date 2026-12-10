@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ageOn, fineDropPercent, isIfsc, isPan, isUpi, kycMissing, kycProblem, looksLikeAadhaar, mask, mobile,
-  paymentProblem, readingStats, sameName, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type KycInput, type PayInput,
+  paymentProblem, readingStats, densityLow, densityOf, extraTestProblem, matchStatement, minDensity, sameName, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type KycInput, type PayInput,
 } from "./rules.ts";
 
 test("PAN, IFSC and UPI formats", () => {
@@ -128,4 +128,31 @@ test("a lapsed scale or a failed XRF check cannot be used", () => {
   assert.ok(!scaleUsable({ active: false, valid_until: "2027-01-01" }, "2026-12-10"));
   assert.ok(xrfUsable({ active: true, check_passed: true }));
   assert.ok(!xrfUsable({ active: true, check_passed: null }));
+});
+
+test("density of gold alloys", () => {
+  assert.equal(densityOf(10, 9.4), 16.67);
+  assert.equal(minDensity(100), 19.32);
+  assert.ok(minDensity(91.6) > 17 && minDensity(91.6) < 18);
+  assert.ok(densityLow(91.6, 12));
+  assert.ok(!densityLow(91.6, 17.5));
+});
+
+test("high-value items need extra tests", () => {
+  const item = { description: "Chain", payout: 150000, readings: [91.6, 91.5], purity_source: "xrf", extra_tests: null };
+  assert.equal(extraTestProblem([item], 0), null);
+  assert.equal(extraTestProblem([{ ...item, payout: 50000 }], 100000), null);
+  assert.match(extraTestProblem([item], 100000)!, /density test or a cut test/);
+  assert.match(extraTestProblem([{ ...item, readings: [91.6], extra_tests: { cut: "pass" } }], 100000)!, /two or more points/);
+  assert.equal(extraTestProblem([{ ...item, extra_tests: { cut: "pass" } }], 100000), null);
+  assert.equal(extraTestProblem([{ ...item, extra_tests: { density: 17.6 } }], 100000), null);
+  assert.match(extraTestProblem([{ ...item, payout: 10, extra_tests: { cut: "fail" } }], 100000)!, /failed the cut test/);
+});
+
+test("bank statement check", () => {
+  const csv = "Date,Narration,Debit\n01/12/2026,NEFT-HDFCN52026120112345-GUNEET,\"79,316.00\"\n02/12/2026,UPI/634512345678/ravi,500.00\n";
+  assert.deepEqual(
+    matchStatement(csv, [{ utr: "hdfcn52026120112345", amount: 79316 }, { utr: "634512345678", amount: 9075 }, { utr: "NOPE123456", amount: 10 }, { utr: "12", amount: 500 }]),
+    ["matched", "amount_differs", "missing", "missing"],
+  );
 });

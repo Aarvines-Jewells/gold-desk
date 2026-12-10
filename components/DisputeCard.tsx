@@ -36,6 +36,7 @@ export function DisputeCard({ ticketId, disputes, canOpen, senior, isOwner, canR
               {d.resolution_note && d.resolution_note !== d.reason ? `: ${d.resolution_note}` : ""}
             </p>
           )}
+          {d.fee_charged > 0 && <p>Melting charge of Rs {d.fee_charged.toLocaleString("en-IN")} taken by {d.fee_mode === "upi" ? "UPI" : "cash"}.</p>}
           {d.return_signature && (
             <figure className="mt-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}

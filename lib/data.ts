@@ -1,6 +1,6 @@
 import "server-only";
 import { query, type Query } from "./db";
-import { phoneKey, type CustodyType, type IdType, type PayMode } from "./rules";
+import { phoneKey, type CustodyType, type ExtraTests, type IdType, type PayMode } from "./rules";
 import type { ItemQuote, RateConfig } from "./pricing";
 import type { User } from "./auth";
 
@@ -46,6 +46,12 @@ export type Brand = {
   invoicePrefix: string;
   /** The owner has ticked that their CA confirmed the GST treatment. Invoices cannot be issued before that. */
   gstConfirmed: boolean;
+  /** Hours a customer may hold today's rates on a draft ticket. 0 switches rate holds off. */
+  holdHours: number;
+  /** An item quoted at or above this many rupees needs a density or cut test. 0 switches the rule off. */
+  extraTestValue: number;
+  /** Rupees charged when the customer refuses the final payout after melting. 0: no charge. */
+  meltFee: number;
 };
 export const DEFAULT_BRAND: Brand = {
   brandName: "Gold Desk",
@@ -65,6 +71,9 @@ export const DEFAULT_BRAND: Brand = {
   hsnJewellery: "7113",
   invoicePrefix: "GD",
   gstConfirmed: false,
+  holdHours: 0,
+  extraTestValue: 0,
+  meltFee: 0,
 };
 
 export async function getBrand(): Promise<Brand> {
@@ -99,6 +108,17 @@ export type Ticket = {
   flags_review_note: string | null;
   variance_approved_by: number | null;
   variance_note: string | null;
+  visit_started_at: Date | null;
+  visit_lat: number | null;
+  visit_lng: number | null;
+  visit_accuracy: number | null;
+  /** Why no location was recorded at the start of a doorstep visit. */
+  visit_no_location: string | null;
+  visit_selfie: number | null;
+  hold_snapshot_id: number | null;
+  hold_until: Date | null;
+  /** Melting charge agreed with the estimate, in rupees. */
+  melt_fee: number | null;
   /** Rupees paid so far, not counting reversed payments. Only set by the list and single-ticket queries. */
   paid: number;
 };
@@ -122,7 +142,17 @@ export type Item = {
   photo_file: number | null;
   scale_label: string | null;
   xrf_label: string | null;
+  extra_tests: ExtraTests | null;
 };
+
+/** The rates a draft ticket is quoted on: the held rates while a hold runs, otherwise today's. */
+export const holdActive = (t: Pick<Ticket, "hold_snapshot_id" | "hold_until">) =>
+  t.hold_snapshot_id !== null && t.hold_until !== null && new Date(t.hold_until).getTime() > Date.now();
+
+export async function draftSnapshot(t: Pick<Ticket, "hold_snapshot_id" | "hold_until">): Promise<Snapshot | null> {
+  if (holdActive(t)) return snapshotById(t.hold_snapshot_id!);
+  return latestSnapshot();
+}
 
 const TICKET_COLS = `t.*, u.name as created_by_name,
   (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid`;
@@ -164,7 +194,7 @@ export async function getItems(ticketId: number): Promise<Item[]> {
             deduct_weight::float8 as deduct_weight,
             (gross_weight - deduct_weight)::float8 as net_weight,
             purity::float8 as purity, purity_source, calc, payout, stage,
-            weigh_2::float8 as weigh_2, readings, photo_file,
+            weigh_2::float8 as weigh_2, readings, photo_file, extra_tests,
             (select label from devices d where d.id = scale_id) as scale_label,
             (select label from devices d where d.id = xrf_id) as xrf_label
        from ticket_items where ticket_id = $1 order by id`,

@@ -61,6 +61,21 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             <input className="input" id="pmlaCash" name="pmlaCash" type="number" min="0" step="1" defaultValue={brand.pmlaCash} required />
             <p className="mt-1 text-xs text-stone-500">A warning is raised when total cash to one customer reaches this.</p>
           </div>
+          <div>
+            <label className="label" htmlFor="holdHours">Rate hold (hours)</label>
+            <input className="input" id="holdHours" name="holdHours" type="number" min="0" max="72" step="1" defaultValue={brand.holdHours} required />
+            <p className="mt-1 text-xs text-stone-500">A customer can keep today&apos;s rates on a draft ticket for this long, once. If the market rises meanwhile you still buy at the held rate. 0 switches it off.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="extraTestValue">Extra tests needed from (Rs per item)</label>
+            <input className="input" id="extraTestValue" name="extraTestValue" type="number" min="0" step="1" defaultValue={brand.extraTestValue} required />
+            <p className="mt-1 text-xs text-stone-500">An item quoted at or above this needs two XRF points and a density or cut test before the customer can sign. 0 switches it off.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="meltFee">Melting charge on refusal (Rs)</label>
+            <input className="input" id="meltFee" name="meltFee" type="number" min="0" max="100000" step="1" defaultValue={brand.meltFee} required />
+            <p className="mt-1 text-xs text-stone-500">Charged only if the customer refuses the final payout after melting. It is written into the estimate the customer signs. Ask your lawyer before using it. 0: no charge.</p>
+          </div>
           <h3 className="mt-2 font-semibold sm:col-span-2">GST invoices</h3>
           <div>
             <label className="label" htmlFor="gstRate">GST rate on sales (%)</label>
