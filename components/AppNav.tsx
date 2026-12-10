@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 
-export type NavIcon = "tickets" | "new" | "rates" | "reports" | "stock" | "invoices" | "register" | "holds" | "settings" | "audit" | "board";
+export type NavIcon = "tickets" | "new" | "rates" | "reports" | "stock" | "invoices" | "register" | "holds" | "settings" | "audit" | "board" | "desk" | "day" | "books" | "dispatch" | "leads" | "staff" | "stores";
 export interface NavLink { href: string; label: string; icon: NavIcon }
 
 const PATHS: Record<NavIcon | "more" | "close", string[]> = {
@@ -19,6 +19,13 @@ const PATHS: Record<NavIcon | "more" | "close", string[]> = {
   settings: ["M4 7h10", "M18 7h2", "M4 17h2", "M10 17h10", "M16 5v4", "M8 15v4"],
   audit: ["M12 7v5l3 2", "M12 3a9 9 0 1 1-9 9", "M3 5v4h4"],
   board: ["M3 12h18", "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18", "M12 3c3 3 3 15 0 18", "M12 3c-3 3-3 15 0 18"],
+  desk: ["M4 10h16v10H4z", "M8 10V6h8v4", "M9 15h6"],
+  day: ["M5 5h14v14H5z", "M8 3v4", "M16 3v4", "M5 9h14"],
+  books: ["M5 4h10a4 4 0 0 1 4 4v12H8a3 3 0 0 0-3 3z", "M8 8h8", "M8 12h8"],
+  dispatch: ["M3 7h11v8H3z", "M14 10h4l3 3v2h-7z", "M7 18a1.5 1.5 0 1 0 0.01 0", "M18 18a1.5 1.5 0 1 0 0.01 0"],
+  leads: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8", "M19 8v6", "M22 11h-6"],
+  staff: ["M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8", "M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"],
+  stores: ["M3 10l9-7 9 7", "M5 10v10h14V10", "M10 20v-6h4v6"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   close: ["M6 6l12 12", "M18 6L6 18"],
 };

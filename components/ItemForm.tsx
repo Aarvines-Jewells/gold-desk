@@ -30,7 +30,7 @@ export function ItemForm({
           </div>
           <div>
             <label className="label" htmlFor="weigh_2">Second weighing (g)</label>
-            <input className="input" id="weigh_2" name="weigh_2" type="number" step="0.001" min="0.001" max="5000" inputMode="decimal" required defaultValue={v.weigh_2} />
+            <input className="input" id="weigh_2" name="weigh_2" type="number" step="0.001" min="0.001" max="5000" inputMode="decimal" defaultValue={v.weigh_2} aria-invalid={state?.error?.includes("second") ? true : undefined} />
           </div>
           {!melt && (
             <div>

@@ -59,7 +59,7 @@ export default async function TicketPage({
     getKyc(ticket.id),
     status === "signed" ? getPayments(ticket.id) : [],
     holdNames(),
-    listDevices(),
+    listDevices(ticket.store_id),
     ticket.estimate_at !== null ? getCustody(ticket.id) : [],
   ]);
   const [disputes, exchanges, inLot] = await Promise.all([
@@ -107,7 +107,8 @@ export default async function TicketPage({
   const needsVarianceApproval = status === "melting" && meltItems.length > 0 && drop > brand.varianceLimit && ticket.variance_approved_by === null;
   // Everything that still stands between the customer and a signature.
   const blockers = signBlockers({
-    kyc, total: finalTotal, panGate: brand.panGate, flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    kyc, total: finalTotal, panGate: brand.panGate, form97OnFile: !!kyc?.form97_file,
+    flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
     melt: status === "melting" ? { dropPercent: drop, threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null } : undefined,
   });
   if (disputeOpen) blockers.push("A dispute is open. The owner or a manager must close it first.");
@@ -129,8 +130,9 @@ export default async function TicketPage({
   );
   const statusText = status === "signed" ? (ticket.paid >= (ticket.total ?? 0) ? "signed and paid" : "signed, payment due") : STATUS_TEXT[status];
 
+  const custodyLocked = ticket.paid > 0;
   return (
-    <>
+    <div className="min-w-0 max-w-full overflow-x-clip">
       <Notice error={error} />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -282,7 +284,12 @@ export default async function TicketPage({
         )}
       </section>
 
-      {melted && <CustodyCard ticketId={ticket.id} events={custody} canAdd={canWrite && status !== "void"} />}
+      {melted && (
+        <CustodyCard
+          ticketId={ticket.id} events={custody} locked={custodyLocked} isOwner={user.role === "owner"}
+          canAdd={(!custodyLocked && canWrite && status !== "void") || (custodyLocked && user.role === "owner")}
+        />
+      )}
 
       {melted && (
         <DisputeCard
@@ -502,14 +509,14 @@ export default async function TicketPage({
             {ticket.estimate_signature && (
               <figure>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={ticket.estimate_signature} alt="Customer signature on the estimate" className="max-w-xs rounded border border-stone-200" />
+                <img src={ticket.estimate_signature} alt="Customer signature on the estimate" className="h-auto max-w-full rounded border border-stone-200" />
                 <figcaption className="mt-1 text-xs text-stone-600">Estimate and melting agreed {ticket.estimate_at ? when(ticket.estimate_at) : ""}</figcaption>
               </figure>
             )}
             {ticket.signature && (
               <figure>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={ticket.signature} alt="Customer signature on the final payout" className="max-w-xs rounded border border-stone-200" />
+                <img src={ticket.signature} alt="Customer signature on the final payout" className="h-auto max-w-full rounded border border-stone-200" />
                 <figcaption className="mt-1 text-xs text-stone-600">{melted ? "Final payout" : "Quote"} accepted {ticket.signed_at ? when(ticket.signed_at) : ""}</figcaption>
               </figure>
             )}
@@ -583,6 +590,6 @@ export default async function TicketPage({
         </section>
       )}
       <Link href="/app" className="text-sm text-amber-800 underline">Back to tickets</Link>
-    </>
+    </div>
   );
 }

@@ -1,5 +1,6 @@
 import { SENIOR, requireUser } from "@/lib/auth";
 import { purchaseRegister } from "@/lib/data";
+import { viewStoreId } from "@/lib/scope";
 import { inr, when } from "@/lib/format";
 import { idRef, payState, readRange } from "@/lib/register";
 import { audit } from "@/lib/server";
@@ -9,7 +10,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   const user = await requireUser(SENIOR);
   const sp = await searchParams;
   const { from, to } = readRange(sp.from, sp.to);
-  const rows = await purchaseRegister(from, to);
+  const rows = await purchaseRegister(from, to, await viewStoreId(user));
   await audit(user.id, "Purchase register viewed", `${from} to ${to}, ${rows.length} rows`);
   const sum = (f: (r: (typeof rows)[number]) => number) => rows.reduce((s, r) => s + f(r), 0);
   return (

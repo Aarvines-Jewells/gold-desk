@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { inr, when } from "@/lib/format";
 import { SOURCES, filterQuery, readFilters, sourceName } from "@/lib/report-files";
 import { closedTickets, paymentRows, staffList, summarise, ticketRows, watchList, type Summary } from "@/lib/reports";
+import { viewStoreId } from "@/lib/scope";
 import { audit } from "@/lib/server";
 
 function SummaryTable({ label, rows, owner, name, q }: { label: string; rows: Summary[]; owner: boolean; name: string; q: string }) {
@@ -69,7 +70,7 @@ function SummaryTable({ label, rows, owner, name, q }: { label: string; rows: Su
 
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; source?: string; staff?: string }> }) {
   const user = await requireUser(["owner", "manager", "accountant"]);
-  const f = readFilters(await searchParams);
+  const f = { ...readFilters(await searchParams), storeId: await viewStoreId(user) };
   const owner = user.role === "owner";
   const [rows, closed, payments, watch, staff] = await Promise.all([ticketRows(f), closedTickets(f), paymentRows(f), watchList(f), staffList()]);
   await audit(user.id, "Reports viewed", `${f.from} to ${f.to}${f.source ? `, source ${f.source}` : ""}${f.staff ? `, staff id ${f.staff}` : ""}`);

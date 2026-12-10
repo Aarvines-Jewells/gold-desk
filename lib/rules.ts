@@ -117,6 +117,8 @@ export const fineDropPercent = (estimateFine: number, meltFine: number) =>
 export type SignCheck = {
   kyc: KycState; total: number; panGate: number;
   flags: string[]; flagsReviewed: boolean;
+  /** A photo of the signed Form 97 is on the ticket. Required above the PAN threshold when there is no PAN. */
+  form97OnFile?: boolean;
   /** Only for the final signature after melting. */
   melt?: { dropPercent: number; threshold: number; approved: boolean };
 };
@@ -127,6 +129,8 @@ export function signBlockers(c: SignCheck): string[] {
   const out = missing.length > 0 ? [`KYC is not complete. Still needed: ${missing.join(", ").toLowerCase()}.`] : [];
   if (c.kyc && c.total > c.panGate && !["pan", "form60"].includes(c.kyc.id_type))
     out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")}, so the ID must be a PAN or a Form 97 declaration.`);
+  if (c.kyc && c.total > c.panGate && c.kyc.id_type === "form60" && !c.form97OnFile)
+    out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")} and the customer has no PAN. Upload a photo of the signed Form 97 before they sign.`);
   if (c.flags.length > 0 && !c.flagsReviewed) out.push("Red flags were recorded. The owner or a manager must review them first.");
   if (c.melt && c.melt.dropPercent > c.melt.threshold && !c.melt.approved)
     out.push(`Pure gold fell ${c.melt.dropPercent.toFixed(2)}% in the melt, above the ${c.melt.threshold}% limit. The owner or a manager must approve it first.`);
@@ -164,6 +168,7 @@ export const CUSTODY = {
   melted: "Melted and received back",
   stored: "Put in the safe",
   returned: "Returned to the customer",
+  note: "Owner note",
 } as const;
 export type CustodyType = keyof typeof CUSTODY;
 

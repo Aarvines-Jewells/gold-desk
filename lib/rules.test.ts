@@ -80,6 +80,8 @@ test("signing is blocked until every check passes", () => {
   // Above the PAN threshold a voter ID is not enough.
   assert.match(signBlockers({ ...base, kyc: done, total: 250000 })[0], /PAN or a Form 97/);
   assert.deepEqual(signBlockers({ ...base, kyc: { ...done, id_type: "pan" }, total: 250000 }), []);
+  assert.match(signBlockers({ ...base, kyc: { ...done, id_type: "form60" }, total: 250000 })[0], /signed Form 97/);
+  assert.deepEqual(signBlockers({ ...base, kyc: { ...done, id_type: "form60" }, total: 250000, form97OnFile: true }), []);
   assert.match(signBlockers({ ...base, kyc: done, flags: ["hurry"] })[0], /Red flags/);
   assert.deepEqual(signBlockers({ ...base, kyc: done, flags: ["hurry"], flagsReviewed: true }), []);
 });
