@@ -28,7 +28,7 @@ export type Brand = {
   brandName: string; legalName: string; address: string; phone: string; gstin: string; pan: string;
   /** Most cash one customer may be paid in a day, across all their tickets. */
   cashLimit: number;
-  /** Above this payout the customer's ID must be a PAN or a Form 60 declaration. */
+  /** Above this payout the customer's ID must be a PAN or a Form 97 declaration (Form 60 before April 2026). */
   panGate: number;
   /** Total cash to one customer at which the anti-money-laundering flag is raised. */
   pmlaCash: number;
@@ -117,6 +117,8 @@ export type Ticket = {
   visit_selfie: number | null;
   hold_snapshot_id: number | null;
   hold_until: Date | null;
+  /** Number of the purchase voucher, given when the customer signs. Runs in its own series per financial year. */
+  voucher_no: string | null;
   /** Melting charge agreed with the estimate, in rupees. */
   melt_fee: number | null;
   /** Rupees paid so far, not counting reversed payments. Only set by the list and single-ticket queries. */
@@ -155,7 +157,8 @@ export async function draftSnapshot(t: Pick<Ticket, "hold_snapshot_id" | "hold_u
 }
 
 const TICKET_COLS = `t.*, u.name as created_by_name,
-  (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid`;
+  (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid,
+  (select v.number from vouchers v where v.ticket_id = t.id) as voucher_no`;
 
 /** Field executives see only their own tickets. */
 function scope(user: User, n: number) {

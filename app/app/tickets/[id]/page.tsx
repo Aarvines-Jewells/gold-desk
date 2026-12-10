@@ -136,7 +136,7 @@ export default async function TicketPage({
         <div>
           <h1 className="text-xl font-bold">{ticket.number} <span className="text-base font-medium text-stone-500">({statusText})</span></h1>
           <p className="text-sm text-stone-600">
-            {ticket.customer_name} · {ticket.phone} · {ticket.visit_type === "doorstep" ? `Doorstep: ${ticket.address}` : "At the shop"} · {when(ticket.created_at)}
+            {ticket.customer_name} · {ticket.phone} · {ticket.visit_type === "doorstep" ? `Doorstep: ${ticket.address}` : "At the shop"} · {when(ticket.created_at)}{ticket.voucher_no ? ` · Voucher ${ticket.voucher_no}` : ""}
           </p>
         </div>
         {status === "signed" && (

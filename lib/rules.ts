@@ -2,7 +2,7 @@
 
 export const ID_TYPES = {
   pan: "PAN card",
-  form60: "No PAN: Form 60 declaration with another ID",
+  form60: "No PAN: Form 97 declaration with another ID",
   passport: "Passport",
   driving_licence: "Driving licence",
   voter_id: "Voter ID",
@@ -126,7 +126,7 @@ export function signBlockers(c: SignCheck): string[] {
   const missing = kycMissing(c.kyc);
   const out = missing.length > 0 ? [`KYC is not complete. Still needed: ${missing.join(", ").toLowerCase()}.`] : [];
   if (c.kyc && c.total > c.panGate && !["pan", "form60"].includes(c.kyc.id_type))
-    out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")}, so the ID must be a PAN or a Form 60 declaration.`);
+    out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")}, so the ID must be a PAN or a Form 97 declaration.`);
   if (c.flags.length > 0 && !c.flagsReviewed) out.push("Red flags were recorded. The owner or a manager must review them first.");
   if (c.melt && c.melt.dropPercent > c.melt.threshold && !c.melt.approved)
     out.push(`Pure gold fell ${c.melt.dropPercent.toFixed(2)}% in the melt, above the ${c.melt.threshold}% limit. The owner or a manager must approve it first.`);

@@ -1,6 +1,5 @@
 import { currentUser } from "@/lib/auth";
 import { getBrand, getItems, getKyc, getPayments, getTicket, snapshotById } from "@/lib/data";
-import { hasSlabs } from "@/lib/pricing";
 import { buildSlip } from "@/lib/slip";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +22,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const [items, kyc, payments, snap] = await Promise.all([
     getItems(ticket.id), getKyc(ticket.id), getPayments(ticket.id), ticket.snapshot_id ? snapshotById(ticket.snapshot_id) : null,
   ]);
-  const pdf = await buildSlip(ticket, items, brand, `${base}/v/${ticket.verify_code}`, kyc, payments, snap !== null && hasSlabs(snap.config));
+  const pdf = await buildSlip(ticket, items, brand, `${base}/v/${ticket.verify_code}`, kyc, payments, snap);
   return new Response(Buffer.from(pdf), {
     headers: {
       "Content-Type": "application/pdf",

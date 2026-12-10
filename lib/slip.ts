@@ -1,18 +1,20 @@
 import "server-only";
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from "pdf-lib";
 import QRCode from "qrcode";
-import type { Brand, Item, Kyc, Payment, Ticket } from "./data";
+import type { Brand, Item, Kyc, Payment, Snapshot, Ticket } from "./data";
 import { inr, inr2, when } from "./format";
-import { describeRule } from "./pricing";
+import { fineGrams, hasSlabs, slabIndex, slabLabel } from "./pricing";
 import { ID_TYPES, PAY_MODES, mask } from "./rules";
+
+const TESTED = { xrf: "XRF", hallmark: "hallmark", touchstone: "touchstone" } as const;
 
 // The built-in PDF fonts only cover Latin-1; anything else would make pdf-lib throw.
 const safe = (s: string) => s.replace(/[^\x20-\x7E\xA0-\xFF]/g, "?");
 
 export async function buildSlip(
   ticket: Ticket, items: Item[], brand: Brand, verifyUrl: string, kyc: Kyc | null, payments: Payment[],
-  /** The ticket was priced on rates that pay by bracket of pure gold. */
-  snapHasSlabs = false,
+  /** The published rates the ticket was priced on. */
+  snap: Snapshot | null = null,
 ): Promise<Uint8Array> {
   const melted = ticket.estimate_at !== null;
   const counted = items.filter((it) => it.stage === "quote");
@@ -39,17 +41,22 @@ export async function buildSlip(
   const tax = [brand.gstin && `GSTIN ${brand.gstin}`, brand.pan && `PAN ${brand.pan}`].filter(Boolean).join("   ");
   if (tax) { text(tax, L, 9, font, grey); y -= 12; }
   y -= 10;
-  text(melted ? "PURCHASE VOUCHER - OLD GOLD, PAID ON MELT RESULT" : "PURCHASE VOUCHER - OLD GOLD", L, 12, bold); right(ticket.number, R, 12, bold); y -= 20;
+  text(melted ? "PURCHASE VOUCHER - OLD GOLD, PAID ON MELT RESULT" : "PURCHASE VOUCHER - OLD GOLD", L, 12, bold); right(ticket.voucher_no ?? ticket.number, R, 12, bold); y -= 14;
+  if (ticket.voucher_no) { right(`Ticket ${ticket.number}`, R, 9); y -= 6; }
+  y -= 10;
   text(`Seller: ${kyc?.legal_name ?? ticket.customer_name}`, L); right(`Signed: ${ticket.signed_at ? when(ticket.signed_at) : ""}`, R); y -= 14;
   text(`Phone: ${ticket.phone}`, L); right(ticket.visit_type === "doorstep" ? "Doorstep visit" : "At the shop", R); y -= 14;
   if (kyc) {
     // The PAN is printed in full where the law asks for it to be quoted; other IDs show the last four characters.
     const quotePan = kyc.id_type === "pan" && (ticket.total ?? 0) > brand.panGate;
     text(`ID: ${ID_TYPES[kyc.id_type]} ${quotePan ? kyc.id_number : mask(kyc.id_number)}`, L); y -= 14;
+    if (kyc.id_type === "form60" && (ticket.total ?? 0) > brand.panGate) {
+      text("No PAN quoted. The seller's signed Form 97 declaration must be kept with this voucher.", L, 9, bold); y -= 14;
+    }
     text(`Address: ${kyc.address.replace(/\s+/g, " ").slice(0, 95)}`, L, 9); y -= 14;
   }
   const market = paid[0]?.calc?.marketRate;
-  if (market) { text(`24K market rate used: ${inr2(market)} per gram`, L); y -= 14; }
+  if (market) { text(`24K market rate used: ${inr2(market)} per gram${snap ? `, published ${when(snap.created_at)}` : ""}`, L); y -= 14; }
   y -= 8;
 
   const cols = { item: L, gross: 250, stone: 300, net: 350, purity: 400, rate: 480, pay: R };
@@ -64,14 +71,13 @@ export async function buildSlip(
       right(it.gross_weight.toFixed(2), cols.gross); right(it.deduct_weight.toFixed(2), cols.stone);
       right(it.net_weight.toFixed(2), cols.net); right(it.purity.toFixed(2), cols.purity);
       right(inr2(q.ratePerGram), cols.rate); right(inr(it.payout!), cols.pay, 10, bold); y -= 12;
-      text(`Paid as ${q.bandKarat}K: ${describeRule(q.rule)}. Tested by ${it.purity_source}.`, cols.item, 8, font, grey); y -= 16;
+      text(`Paid in the ${q.bandKarat}K band. Tested by ${TESTED[it.purity_source]}.`, cols.item, 8, font, grey); y -= 16;
     }
   };
-  // With brackets, every item on a ticket is paid at the same share of gold value.
-  const share = [...counted, ...paid].find((it) => it.calc?.rule.mode === "percent")?.calc?.rule.value;
-  if (snapHasSlabs && share !== undefined) {
-    const fineIn = counted.reduce((s, it) => s + (it.net_weight * it.purity) / 100, 0);
-    text(`Bracket: ${fineIn.toFixed(3)} g of pure gold in this visit, paid at ${share}% of gold value.`, L, 9); y -= 16;
+  const fineOf = (list: Item[]) => fineGrams(list.map((it) => ({ netWeight: it.net_weight, purity: it.purity })));
+  if (snap && hasSlabs(snap.config)) {
+    const fineIn = fineOf(counted);
+    text(`Bracket: ${fineIn.toFixed(3)} g of pure gold in this visit (${slabLabel(snap.config, slabIndex(snap.config, fineIn)).toLowerCase()}).`, L, 9); y -= 16;
   }
   if (melted) {
     text(`Estimate before melting, accepted ${ticket.estimate_at ? when(ticket.estimate_at) : ""}`, L, 10, bold); y -= 16;
@@ -81,6 +87,12 @@ export async function buildSlip(
     text("After melting", L, 10, bold); y -= 16;
   }
   table(paid);
+  if (melted && fineOf(counted) > 0) {
+    const before = fineOf(counted), after = fineOf(paid), change = ((after - before) / before) * 100;
+    text(`Pure gold: ${before.toFixed(3)} g at the estimate, ${after.toFixed(3)} g after melting (${change <= 0 ? "melt loss" : "gain"} ${Math.abs(change).toFixed(2)}%).`, L, 9); y -= 12;
+    if (ticket.variance_note) { text(`Melt loss reviewed and approved by the owner or a manager: ${ticket.variance_note.slice(0, 90)}`, L, 9); y -= 12; }
+    y -= 4;
+  }
   rule(); y -= 14;
   text(melted ? "FINAL PAYOUT" : "TOTAL PAYOUT", L, 12, bold); right(inr(ticket.total ?? 0), R, 14, bold); y -= 16;
   const live = payments.filter((p) => !p.reversed_at);
@@ -101,14 +113,19 @@ export async function buildSlip(
       : "I accept the weights, purity and payout shown on this slip.",
   ]) { text(line, L, 9); y -= 12; }
   y -= 6;
-  if (ticket.signature) {
-    const img = await pdf.embedPng(Buffer.from(ticket.signature.split(",")[1], "base64"));
-    page.drawImage(img, { x: L, y: y - 60, width: 180, height: 60 });
+  const signatures = [
+    ...(ticket.estimate_signature ? [{ png: ticket.estimate_signature, label: `Signed for the estimate and melting${ticket.estimate_at ? `, ${when(ticket.estimate_at)}` : ""}` }] : []),
+    ...(ticket.signature ? [{ png: ticket.signature, label: `${melted ? "Signed for the final payout" : "Customer signature"}${ticket.signed_at ? `, ${when(ticket.signed_at)}` : ""}` }] : []),
+  ];
+  for (const [i, s] of signatures.entries()) {
+    const img = await pdf.embedPng(Buffer.from(s.png.split(",")[1], "base64"));
+    page.drawImage(img, { x: L + i * 215, y: y - 60, width: 165, height: 55 });
   }
   const qr = await pdf.embedPng(await QRCode.toBuffer(verifyUrl, { margin: 1, width: 240 }));
   page.drawImage(qr, { x: R - 80, y: y - 70, width: 80, height: 80 });
   y -= 82;
-  text("Customer signature", L, 8, font, grey); right("Scan to verify this slip", R, 8); y -= 20;
+  signatures.forEach((s, i) => text(s.label, L + i * 215, 7.5, font, grey));
+  right("Scan to verify", R, 8); y -= 20;
   text("Purchase of old gold from an individual. This is a purchase voucher, not a tax invoice.", L, 8, font, grey);
   return pdf.save();
 }

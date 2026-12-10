@@ -8,6 +8,7 @@ import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
 import { DEFAULT_BRAND, draftSnapshot, getBrand, holdActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { financialYear, invoiceNumber } from "@/lib/books";
 import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
 import { configForFine, fineGrams, quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
@@ -473,6 +474,11 @@ export async function signTicket(form: FormData) {
               signed_at = now(), verify_code = $4 where id = $5 and status = $6`,
       [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id, ticket.status],
     );
+    // One series per financial year. The lock keeps two signatures at the same moment from taking the same number.
+    await q("lock table vouchers in exclusive mode");
+    const fy = financialYear(todayIST());
+    const [{ seq }] = await q<{ seq: number }>("select coalesce(max(seq), 0)::int + 1 as seq from vouchers where fy = $1", [fy]);
+    await q("insert into vouchers (ticket_id, fy, seq, number) values ($1,$2,$3,$4)", [ticket.id, fy, seq, invoiceNumber("PV", fy, seq)]);
   });
   revalidatePath(path);
   redirect(path);

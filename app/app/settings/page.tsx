@@ -39,7 +39,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <div>
             <label className="label" htmlFor="panGate">PAN needed above (Rs)</label>
             <input className="input" id="panGate" name="panGate" type="number" min="0" step="1" defaultValue={brand.panGate} required />
-            <p className="mt-1 text-xs text-stone-500">Above this payout the ID must be a PAN or a Form 60 declaration.</p>
+            <p className="mt-1 text-xs text-stone-500">Above this payout the ID must be a PAN or a Form 97 declaration.</p>
           </div>
           <div>
             <label className="label" htmlFor="varianceLimit">Melt loss needing approval (% of pure gold)</label>

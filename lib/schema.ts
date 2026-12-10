@@ -532,4 +532,35 @@ begin
   end if;
   return new;
 end $$;
+
+-- Purchase vouchers are numbered in their own series, restarting each financial year (April to March).
+create table if not exists vouchers (
+  ticket_id integer primary key references tickets(id),
+  fy text not null,
+  seq integer not null,
+  number text not null unique,
+  created_at timestamptz not null default now(),
+  unique (fy, seq)
+);
+drop trigger if exists vouchers_frozen on vouchers;
+
+-- Tickets signed before voucher numbers existed get one, in the order they were signed.
+insert into vouchers (ticket_id, fy, seq, number)
+select x.id, x.fy, x.base + x.rn, 'PV/' || x.fy || '/' || lpad((x.base + x.rn)::text, 4, '0')
+  from (
+    select t.id, f.fy,
+           row_number() over (partition by f.fy order by t.signed_at, t.id) as rn,
+           coalesce((select max(v.seq) from vouchers v where v.fy = f.fy), 0) as base
+      from tickets t
+      cross join lateral (
+        select lpad((y.start % 100)::text, 2, '0') || '-' || lpad(((y.start + 1) % 100)::text, 2, '0') as fy
+          from (select extract(year from (t.signed_at at time zone 'Asia/Kolkata'))::int
+                       - case when extract(month from (t.signed_at at time zone 'Asia/Kolkata')) < 4 then 1 else 0 end as start) y
+      ) f
+     where t.status = 'signed' and t.signed_at is not null
+       and not exists (select 1 from vouchers v where v.ticket_id = t.id)
+  ) x;
+
+create trigger vouchers_frozen before update or delete on vouchers
+  for each row execute function gd_append_only();
 `;
