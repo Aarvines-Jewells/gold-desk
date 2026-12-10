@@ -4,11 +4,15 @@ import { redirect } from "next/navigation";
 import { SignJWT, jwtVerify } from "jose";
 import { query } from "./db";
 
-export type Role = "owner" | "counter" | "field" | "accountant";
+export type Role = "owner" | "manager" | "counter" | "field" | "accountant";
 export type User = { id: number; email: string; name: string; role: Role };
 
-export const ROLES: Role[] = ["owner", "counter", "field", "accountant"];
-export const CAN_WRITE_TICKETS: Role[] = ["owner", "counter", "field"];
+export const ROLES: Role[] = ["owner", "manager", "counter", "field", "accountant"];
+export const CAN_WRITE_TICKETS: Role[] = ["owner", "manager", "counter", "field"];
+/** Recording money paid out. The accountant can pay but cannot create or change tickets. */
+export const CAN_PAY: Role[] = ["owner", "manager", "counter", "field", "accountant"];
+/** Approvals, the purchase register, the hold list and viewing ID photos. */
+export const SENIOR: Role[] = ["owner", "manager"];
 
 const COOKIE = "gd_session";
 const HOURS = 12;

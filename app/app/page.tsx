@@ -16,9 +16,15 @@ const badge: Record<Ticket["status"], string> = {
 const amount = (t: Ticket) =>
   t.total !== null ? inr(t.total) : t.status === "melting" && t.estimate_total !== null ? `${inr(t.estimate_total)} est.` : "";
 
-const Status = ({ t }: { t: Ticket }) => (
-  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${badge[t.status]}`}>{t.status}</span>
-);
+/** A signed ticket is only finished once the money has gone out. */
+const Status = ({ t }: { t: Ticket }) => {
+  const due = t.status === "signed" && t.paid < (t.total ?? 0);
+  return (
+    <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${due ? "bg-amber-100 text-amber-900" : badge[t.status]}`}>
+      {t.status === "signed" ? (due ? "payment due" : "paid") : t.status}
+    </span>
+  );
+};
 
 export default async function TicketsPage({ searchParams }: { searchParams: Promise<{ error?: string; q?: string }> }) {
   const user = await requireUser();
@@ -36,7 +42,7 @@ export default async function TicketsPage({ searchParams }: { searchParams: Prom
       )}
       {user.role === "owner" && (!brand.address || !brand.phone) && (
         <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          The business address or phone is blank, so customer slips and the public board show neither.{" "}
+          The business address or phone is blank. Purchase vouchers cannot be issued until they are filled in.{" "}
           <Link className="font-semibold underline" href="/app/settings">Add them in Settings</Link>.
         </p>
       )}

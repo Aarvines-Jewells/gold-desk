@@ -1,0 +1,234 @@
+"use server";
+
+import { createHash } from "node:crypto";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { CAN_PAY, SENIOR, requireUser } from "@/lib/auth";
+import { cashPaid, getBrand, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
+import { query, tx } from "@/lib/db";
+import { ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
+import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
+
+export type FormState = { error: string; values: Record<string, string> } | null;
+
+const text = (form: FormData, k: string, max: number) => String(form.get(k) ?? "").trim().slice(0, max);
+
+/** Hands back what was typed, so a rejected form does not have to be filled in again. */
+function typed(form: FormData, keys: string[]) {
+  const values: Record<string, string> = {};
+  for (const k of keys) values[k] = String(form.get(k) ?? "").slice(0, 300);
+  return values;
+}
+
+// ---------- KYC ----------
+
+const KYC_KEYS = ["legal_name", "dob", "address", "id_type", "id_number", "aadhaar_last4", "aadhaar_consent", "data_consent", "original_seen"];
+const MAX_PHOTO = 900_000; // characters of base64, about 650 KB
+
+/** A photo sent by the browser as a JPEG data URL. Returns the base64 body, null when none was sent, or an error. */
+function readPhoto(form: FormData, key: string): { b64: string | null; error?: string } {
+  const v = String(form.get(key) ?? "");
+  if (!v) return { b64: null };
+  const prefix = "data:image/jpeg;base64,";
+  if (!v.startsWith(prefix) || v.length > MAX_PHOTO) return { b64: null, error: "A photo could not be read. Take it again." };
+  const b64 = v.slice(prefix.length);
+  const head = Buffer.from(b64.slice(0, 8), "base64");
+  if (head[0] !== 0xff || head[1] !== 0xd8) return { b64: null, error: "A photo could not be read. Take it again." };
+  return { b64 };
+}
+
+export async function saveKyc(_prev: FormState, form: FormData): Promise<FormState> {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting", "signed"]);
+  const back = (error: string): FormState => ({ error, values: typed(form, KYC_KEYS) });
+  const existing = await getKyc(ticket.id);
+  // Once a customer has signed on the strength of a checked identity, that record stays as it was.
+  if (ticket.status !== "draft" && kycMissing(existing).length === 0) return back("KYC on this ticket is complete and can no longer be changed.");
+
+  const k: KycInput = {
+    legal_name: text(form, "legal_name", 80),
+    dob: text(form, "dob", 10),
+    address: text(form, "address", 300),
+    id_type: text(form, "id_type", 20),
+    id_number: text(form, "id_number", 30).toUpperCase().replace(/\s+/g, ""),
+    aadhaar_last4: text(form, "aadhaar_last4", 20).replace(/\s+/g, ""),
+    aadhaar_consent: form.get("aadhaar_consent") === "on",
+    data_consent: form.get("data_consent") === "on",
+  };
+  const problem = kycProblem(k, todayIST());
+  if (problem) return back(problem);
+
+  const idPhoto = readPhoto(form, "id_image"), facePhoto = readPhoto(form, "customer_photo");
+  if (idPhoto.error || facePhoto.error) return back(idPhoto.error ?? facePhoto.error!);
+  const seen = form.get("original_seen") === "on";
+  if (seen && !(idPhoto.b64 || existing?.id_file)) return back("Take a photo of the ID before confirming that you saw the original.");
+  if (seen && !(facePhoto.b64 || existing?.photo_file)) return back("Take a photo of the customer before confirming the check.");
+
+  const held = await holdMatch({ phone: ticket.phone, idNumber: k.id_number });
+  if (held) {
+    await audit(user.id, "Hold list match on KYC", `${ticket.number}: ${k.legal_name}, ID ending ${k.id_number.slice(-4)}. Entry: ${held.note}`);
+    return back("This person is on the hold list. Do not buy from them. Tell the owner now.");
+  }
+
+  await tx(async (q) => {
+    const store = async (kind: "id_image" | "customer_photo", b64: string | null) => {
+      if (!b64) return null;
+      const bytes = Buffer.from(b64, "base64");
+      const [{ id }] = await q<{ id: number }>(
+        `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
+         values ($1, $2, 'image/jpeg', decode($3, 'base64'), $4, $5, (now() + interval '8 years')::date, $6) returning id`,
+        [ticket.id, kind, b64, bytes.length, createHash("sha256").update(bytes).digest("hex"), user.id],
+      );
+      return id;
+    };
+    const idFile = (await store("id_image", idPhoto.b64)) ?? existing?.id_file ?? null;
+    const photoFile = (await store("customer_photo", facePhoto.b64)) ?? existing?.photo_file ?? null;
+    await q(
+      `insert into ticket_kyc (ticket_id, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent,
+                               data_consent, id_file, photo_file, verified_by, verified_at)
+       values ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12, case when $12::int is null then null else now() end)
+       on conflict (ticket_id) do update set
+         legal_name = excluded.legal_name, dob = excluded.dob, address = excluded.address, id_type = excluded.id_type,
+         id_number = excluded.id_number, aadhaar_last4 = excluded.aadhaar_last4, aadhaar_consent = excluded.aadhaar_consent,
+         data_consent = excluded.data_consent, id_file = excluded.id_file, photo_file = excluded.photo_file,
+         verified_by = excluded.verified_by, verified_at = excluded.verified_at, updated_at = now()`,
+      [ticket.id, k.legal_name, k.dob, k.address, k.id_type, k.id_number, k.aadhaar_last4 || null,
+       k.aadhaar_consent && !!k.aadhaar_last4, k.data_consent, idFile, photoFile, seen ? user.id : null],
+    );
+    const complete = seen && idFile && photoFile;
+    await logEvent(q, ticket.id, user.id, complete ? "KYC completed" : "KYC details saved",
+      `${k.legal_name}, ${ID_TYPES[k.id_type as keyof typeof ID_TYPES]} ending ${k.id_number.slice(-4)}${complete ? ", original ID seen" : ""}`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+// ---------- payments ----------
+
+const PAY_KEYS = ["mode", "amount", "holder_name", "ifsc", "upi_id", "utr", "exception_reason"];
+
+export async function recordPayment(_prev: FormState, form: FormData): Promise<FormState> {
+  const { user, ticket, path } = await openTicket(form, ["signed"], CAN_PAY);
+  const back = (error: string): FormState => ({ error, values: typed(form, PAY_KEYS) });
+  const [kyc, brand] = await Promise.all([getKyc(ticket.id), getBrand()]);
+  if (!kyc || kycMissing(kyc).length > 0) return back("Complete the customer's KYC before paying.");
+
+  const p: PayInput = {
+    mode: text(form, "mode", 10),
+    amount: Number(text(form, "amount", 12)),
+    holder_name: text(form, "holder_name", 80),
+    account_no: text(form, "account_no", 20).replace(/\s+/g, ""),
+    account_no2: text(form, "account_no2", 20).replace(/\s+/g, ""),
+    ifsc: text(form, "ifsc", 11).toUpperCase(),
+    upi_id: text(form, "upi_id", 130),
+    utr: text(form, "utr", 30).toUpperCase(),
+  };
+  const reason = text(form, "exception_reason", 300);
+  const cash = p.mode === "cash", upi = p.mode === "upi";
+  const total = ticket.total ?? 0;
+
+  const error = await tx(async (q): Promise<string | null> => {
+    // One payment at a time per ticket, so two people cannot both pay the same balance.
+    await q("select id from tickets where id = $1 for update", [ticket.id]);
+    const [{ paid }] = await q<{ paid: number }>(
+      "select coalesce(sum(amount), 0)::int as paid from payments where ticket_id = $1 and reversed_at is null", [ticket.id]);
+    const problem = paymentProblem(p, total - paid);
+    if (problem) return problem;
+
+    let matched = true;
+    if (cash) {
+      const before = await cashPaid(q, ticket.phone, kyc.id_number);
+      const room = Math.max(0, brand.cashLimit - before.today);
+      if (p.amount > room)
+        return room === 0
+          ? `No more cash can be paid to this customer today: the limit of ${rupees(brand.cashLimit)} a day is used up. Pay by bank transfer or UPI.`
+          : `Only ${rupees(room)} more can be paid in cash to this customer today (limit ${rupees(brand.cashLimit)} a day across all their tickets). Pay the rest by bank transfer or UPI.`;
+      if (before.total < brand.pmlaCash && before.total + p.amount >= brand.pmlaCash)
+        await audit(user.id, "Cash reporting threshold reached", `${kyc.legal_name} (${ticket.number}): total cash paid is now ${rupees(before.total + p.amount)}`, q);
+    } else {
+      if (form.get("name_checked") !== "on") return "Tick that you checked the account holder's name shown by the bank or UPI app.";
+      const accountNo = upi ? null : p.account_no, upiId = upi ? p.upi_id : null;
+      const held = accountNo ? await holdMatch({ accountNo }) : null;
+      if (held) {
+        await audit(user.id, "Hold list match on payment", `${ticket.number}: account ending ${accountNo!.slice(-4)}. Entry: ${held.note}`, q);
+        return "This bank account is on the hold list. Do not pay. Tell the owner now.";
+      }
+      const [dup] = await q("select 1 from payments where utr = $1", [p.utr]);
+      if (dup) return "That bank reference (UTR) is already recorded on a payment. Check the reference.";
+      matched = sameName(p.holder_name, kyc.legal_name);
+      const others = (await otherNamesOnAccount(q, ticket.id, accountNo, upiId)).filter((n) => !sameName(n, kyc.legal_name));
+      if (!matched || others.length > 0) {
+        const why = !matched
+          ? `The account is in the name of ${p.holder_name}, but the customer's ID says ${kyc.legal_name}.`
+          : `This account was already used to pay a different customer (${others.join(", ")}).`;
+        if (user.role !== "owner") return `${why} Payouts go only to the customer's own account. Only the owner can allow an exception.`;
+        if (reason.length < 5) return `${why} To allow this as the owner, give the reason below (for example a joint account with a spouse).`;
+      }
+    }
+
+    await q(
+      `insert into payments (ticket_id, mode, amount, holder_name, account_no, ifsc, upi_id, utr, name_matched,
+                             exception_reason, phone_key, id_key, paid_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [ticket.id, p.mode, p.amount, cash ? null : p.holder_name, cash || upi ? null : p.account_no, cash || upi ? null : p.ifsc,
+       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id],
+    );
+    const to = cash ? "" : upi ? ` to ${p.upi_id}` : ` to account ending ${p.account_no.slice(-4)}`;
+    await logEvent(q, ticket.id, user.id, "Payment recorded",
+      `${rupees(p.amount)} by ${PAY_MODES[p.mode as keyof typeof PAY_MODES]}${to}${cash ? "" : `, ref ${p.utr}`}${!cash && reason ? `. Exception allowed: ${reason}` : ""}`);
+    if (paid + p.amount === total) await logEvent(q, ticket.id, user.id, "Paid in full", rupees(total));
+    return null;
+  });
+  if (error) return back(error);
+  revalidatePath("/app", "layout");
+  redirect(path);
+}
+
+export async function reversePayment(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["signed"], ["owner"]);
+  const id = Number(form.get("payment_id"));
+  const reason = text(form, "reverse_reason", 200);
+  if (reason.length < 5) fail(path, "Say why this payment is being reversed, for example the transfer failed.");
+  await tx(async (q) => {
+    const [row] = await q<{ amount: number; mode: string }>(
+      `update payments set reversed_at = now(), reversed_by = $1, reverse_reason = $2
+        where id = $3 and ticket_id = $4 and reversed_at is null returning amount, mode`,
+      [user.id, reason, id, ticket.id],
+    );
+    if (row) await logEvent(q, ticket.id, user.id, "Payment reversed", `${rupees(row.amount)} by ${row.mode}. ${reason}`);
+  });
+  revalidatePath("/app", "layout");
+  redirect(path);
+}
+
+// ---------- hold list ----------
+
+export async function addHold(form: FormData) {
+  const user = await requireUser(SENIOR);
+  const name = text(form, "name", 80), idNumber = text(form, "id_number", 30).toUpperCase().replace(/\s+/g, "");
+  const accountNo = text(form, "account_no", 20).replace(/\s+/g, ""), note = text(form, "note", 300);
+  const rawPhone = text(form, "phone", 20);
+  const phone = rawPhone ? mobile(rawPhone) : "";
+  const source = form.get("source") === "police" ? "police" : "internal";
+  if (phone === null) fail("/app/holds", "Enter a 10-digit mobile number, or leave the phone blank.");
+  if (!name && !phone && !idNumber && !accountNo) fail("/app/holds", "Enter at least one of name, phone, ID number or bank account.");
+  if (/^[0-9]{12}$/.test(idNumber)) fail("/app/holds", "Do not store a full Aadhaar number. Use a PAN or another ID number.");
+  if (accountNo && !/^[0-9]{9,18}$/.test(accountNo)) fail("/app/holds", "A bank account number is 9 to 18 digits.");
+  if (note.length < 5) fail("/app/holds", "Say why this person is on hold and who asked for it.");
+  await query(
+    "insert into hold_list (name, phone, id_number, account_no, source, note, added_by) values ($1,$2,$3,$4,$5,$6,$7)",
+    [name, phone, idNumber, accountNo, source, note, user.id],
+  );
+  await audit(user.id, "Hold list entry added", `${[name, phone, mask(idNumber), mask(accountNo)].filter(Boolean).join(", ")} (${source}). ${note}`);
+  revalidatePath("/app/holds");
+  redirect("/app/holds?saved=1");
+}
+
+export async function setHoldActive(form: FormData) {
+  const user = await requireUser(SENIOR);
+  const active = form.get("active") === "1";
+  const [row] = await query<{ id: number; name: string; phone: string }>(
+    "update hold_list set active = $1 where id = $2 returning id, name, phone", [active, Number(form.get("id"))]);
+  if (row) await audit(user.id, active ? "Hold list entry switched on" : "Hold list entry switched off", `#${row.id} ${row.name} ${row.phone}`.trim());
+  revalidatePath("/app/holds");
+  redirect("/app/holds");
+}

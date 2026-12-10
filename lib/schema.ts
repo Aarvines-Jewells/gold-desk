@@ -150,4 +150,128 @@ create trigger events_frozen before update on ticket_events
 drop trigger if exists snapshots_frozen on rate_snapshots;
 create trigger snapshots_frozen before update or delete on rate_snapshots
   for each row execute function gd_snapshot_frozen();
+
+-- ---------- KYC, payments, hold list, audit ----------
+
+alter table users drop constraint if exists users_role_check;
+alter table users add constraint users_role_check
+  check (role in ('owner','manager','counter','field','accountant'));
+
+-- Photos of the customer and their ID. Kept in the database so nothing is reachable by a public link.
+create table if not exists files (
+  id serial primary key,
+  ticket_id integer not null references tickets(id),
+  kind text not null check (kind in ('id_image','customer_photo')),
+  mime text not null,
+  data bytea not null,
+  size integer not null,
+  sha256 text not null,
+  retain_until date not null,
+  uploaded_by integer references users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists ticket_kyc (
+  ticket_id integer primary key references tickets(id) on delete cascade,
+  legal_name text not null,
+  dob date not null,
+  address text not null,
+  id_type text not null check (id_type in ('pan','form60','passport','driving_licence','voter_id')),
+  id_number text not null,
+  aadhaar_last4 text check (aadhaar_last4 is null or aadhaar_last4 ~ '^[0-9]{4}$'),
+  aadhaar_consent boolean not null default false,
+  data_consent boolean not null default false,
+  id_file integer references files(id),
+  photo_file integer references files(id),
+  verified_by integer references users(id),
+  verified_at timestamptz,
+  updated_at timestamptz not null default now(),
+  -- A full Aadhaar number must never be stored.
+  check (regexp_replace(id_number, '[^0-9A-Za-z]', '', 'g') !~ '^[0-9]{12}$')
+);
+
+-- Money paid out against a signed ticket. Rows are only ever added; a wrong one is marked reversed.
+create table if not exists payments (
+  id serial primary key,
+  ticket_id integer not null references tickets(id),
+  mode text not null check (mode in ('cash','upi','imps','neft','rtgs')),
+  amount integer not null check (amount > 0),
+  holder_name text,
+  account_no text,
+  ifsc text,
+  upi_id text,
+  utr text unique,
+  name_matched boolean not null default true,
+  exception_reason text,
+  phone_key text not null,
+  id_key text,
+  paid_by integer not null references users(id),
+  paid_at timestamptz not null default now(),
+  reversed_at timestamptz,
+  reversed_by integer references users(id),
+  reverse_reason text,
+  check (mode = 'cash' or utr is not null)
+);
+create index if not exists payments_ticket on payments (ticket_id);
+create index if not exists payments_phone on payments (phone_key, paid_at);
+
+create table if not exists hold_list (
+  id serial primary key,
+  name text not null default '',
+  phone text not null default '',
+  id_number text not null default '',
+  account_no text not null default '',
+  source text not null check (source in ('police','internal')),
+  note text not null,
+  active boolean not null default true,
+  added_by integer references users(id),
+  added_at timestamptz not null default now()
+);
+
+-- Actions that are not about one ticket: settings, staff, ID views, exports, hold list.
+create table if not exists audit_log (
+  id serial primary key,
+  user_id integer references users(id),
+  action text not null,
+  detail text not null default '',
+  created_at timestamptz not null default now()
+);
+
+alter table tickets add column if not exists flags jsonb not null default '[]';
+alter table tickets add column if not exists flag_note text;
+alter table tickets add column if not exists flags_reviewed_by integer references users(id);
+alter table tickets add column if not exists flags_review_note text;
+alter table tickets add column if not exists variance_approved_by integer references users(id);
+alter table tickets add column if not exists variance_note text;
+
+create or replace function gd_payment_frozen() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'Payments cannot be deleted';
+  end if;
+  if old.reversed_at is not null
+     or new.reversed_at is null
+     or (to_jsonb(new) - 'reversed_at' - 'reversed_by' - 'reverse_reason')
+        is distinct from (to_jsonb(old) - 'reversed_at' - 'reversed_by' - 'reverse_reason') then
+    raise exception 'A recorded payment can only be marked as reversed';
+  end if;
+  return new;
+end $$;
+
+create or replace function gd_append_only() returns trigger language plpgsql as $$
+begin
+  raise exception 'This record cannot be changed or deleted';
+end $$;
+
+drop trigger if exists payments_frozen on payments;
+create trigger payments_frozen before update or delete on payments
+  for each row execute function gd_payment_frozen();
+
+drop trigger if exists audit_frozen on audit_log;
+create trigger audit_frozen before update or delete on audit_log
+  for each row execute function gd_append_only();
+
+drop trigger if exists files_frozen on files;
+create trigger files_frozen before update or delete on files
+  for each row execute function gd_append_only();
 `;

@@ -1,5 +1,6 @@
 import "server-only";
-import { query } from "./db";
+import { query, type Query } from "./db";
+import { phoneKey, type IdType, type PayMode } from "./rules";
 import type { ItemQuote, RateConfig } from "./pricing";
 import type { User } from "./auth";
 
@@ -23,13 +24,28 @@ export async function snapshotById(id: number): Promise<Snapshot | null> {
   return row ?? null;
 }
 
-export type Brand = { brandName: string; legalName: string; cashLimit: number; address: string; phone: string };
+export type Brand = {
+  brandName: string; legalName: string; address: string; phone: string; gstin: string; pan: string;
+  /** Most cash one customer may be paid in a day, across all their tickets. */
+  cashLimit: number;
+  /** Above this payout the customer's ID must be a PAN or a Form 60 declaration. */
+  panGate: number;
+  /** Total cash to one customer at which the anti-money-laundering flag is raised. */
+  pmlaCash: number;
+  /** A fall in pure gold from estimate to melt above this percentage needs approval. */
+  varianceLimit: number;
+};
 export const DEFAULT_BRAND: Brand = {
   brandName: "Gold Desk",
   legalName: "Aarvines Jewells Pvt Ltd",
-  cashLimit: 10000,
   address: "",
   phone: "",
+  gstin: "",
+  pan: "",
+  cashLimit: 10000,
+  panGate: 200000,
+  pmlaCash: 1000000,
+  varianceLimit: 5,
 };
 
 export async function getBrand(): Promise<Brand> {
@@ -58,6 +74,14 @@ export type Ticket = {
   created_by: number;
   created_by_name: string;
   created_at: Date;
+  flags: string[];
+  flag_note: string | null;
+  flags_reviewed_by: number | null;
+  flags_review_note: string | null;
+  variance_approved_by: number | null;
+  variance_note: string | null;
+  /** Rupees paid so far, not counting reversed payments. Only set by the list and single-ticket queries. */
+  paid: number;
 };
 
 export type Item = {
@@ -75,7 +99,8 @@ export type Item = {
   stage: "quote" | "melt";
 };
 
-const TICKET_COLS = `t.*, u.name as created_by_name`;
+const TICKET_COLS = `t.*, u.name as created_by_name,
+  (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid`;
 
 /** Field executives see only their own tickets. */
 function scope(user: User, n: number) {
@@ -136,5 +161,180 @@ export async function getEvents(ticketId: number): Promise<TicketEvent[]> {
        from ticket_events e left join users u on u.id = e.user_id
       where e.ticket_id = $1 order by e.id`,
     [ticketId],
+  );
+}
+
+// ---------- KYC ----------
+
+export type Kyc = {
+  ticket_id: number;
+  legal_name: string;
+  dob: string;
+  address: string;
+  id_type: IdType;
+  id_number: string;
+  aadhaar_last4: string | null;
+  aadhaar_consent: boolean;
+  data_consent: boolean;
+  id_file: number | null;
+  photo_file: number | null;
+  verified_by: number | null;
+  verified_by_name: string | null;
+  verified_at: Date | null;
+};
+
+const KYC_COLS = `k.ticket_id, k.legal_name, to_char(k.dob, 'YYYY-MM-DD') as dob, k.address, k.id_type, k.id_number,
+  k.aadhaar_last4, k.aadhaar_consent, k.data_consent, k.id_file, k.photo_file, k.verified_by, k.verified_at,
+  v.name as verified_by_name`;
+
+export async function getKyc(ticketId: number): Promise<Kyc | null> {
+  const [row] = await query<Kyc>(
+    `select ${KYC_COLS} from ticket_kyc k left join users v on v.id = k.verified_by where k.ticket_id = $1`,
+    [ticketId],
+  );
+  return row ?? null;
+}
+
+/** The newest checked KYC from another ticket with the same phone, to save retyping for a returning customer. */
+export async function earlierKyc(ticket: Ticket): Promise<(Kyc & { number: string }) | null> {
+  const [row] = await query<Kyc & { number: string }>(
+    `select ${KYC_COLS}, t.number from ticket_kyc k join tickets t on t.id = k.ticket_id
+       left join users v on v.id = k.verified_by
+      where right(regexp_replace(t.phone, '[^0-9]', '', 'g'), 10) = $1 and t.id <> $2 and k.verified_by is not null
+      order by k.updated_at desc limit 1`,
+    [phoneKey(ticket.phone), ticket.id],
+  );
+  return row ?? null;
+}
+
+// ---------- payments ----------
+
+export type Payment = {
+  id: number;
+  ticket_id: number;
+  mode: PayMode;
+  amount: number;
+  holder_name: string | null;
+  account_no: string | null;
+  ifsc: string | null;
+  upi_id: string | null;
+  utr: string | null;
+  name_matched: boolean;
+  exception_reason: string | null;
+  paid_by_name: string;
+  paid_at: Date;
+  reversed_at: Date | null;
+  reverse_reason: string | null;
+};
+
+export async function getPayments(ticketId: number): Promise<Payment[]> {
+  return query<Payment>(
+    `select p.id, p.ticket_id, p.mode, p.amount, p.holder_name, p.account_no, p.ifsc, p.upi_id, p.utr, p.name_matched,
+            p.exception_reason, u.name as paid_by_name, p.paid_at, p.reversed_at, p.reverse_reason
+       from payments p join users u on u.id = p.paid_by where p.ticket_id = $1 order by p.id`,
+    [ticketId],
+  );
+}
+
+/**
+ * Cash already paid to this customer, matched by phone or by ID number across all tickets:
+ * today (India time) for the daily limit, and in total for the money-laundering flag.
+ */
+export async function cashPaid(q: Query, phone: string, idNumber: string | null): Promise<{ today: number; total: number }> {
+  const [row] = await q<{ today: number; total: number }>(
+    `select coalesce(sum(amount) filter (where (paid_at at time zone 'Asia/Kolkata')::date = (now() at time zone 'Asia/Kolkata')::date), 0)::int as today,
+            coalesce(sum(amount), 0)::int as total
+       from payments
+      where mode = 'cash' and reversed_at is null and (phone_key = $1 or ($2::text is not null and id_key = $2))`,
+    [phoneKey(phone), idNumber],
+  );
+  return row ?? { today: 0, total: 0 };
+}
+
+/** Names of other customers who were paid into this bank account or UPI ID. */
+export async function otherNamesOnAccount(q: Query, ticketId: number, accountNo: string | null, upiId: string | null): Promise<string[]> {
+  if (!accountNo && !upiId) return [];
+  const rows = await q<{ name: string }>(
+    `select distinct coalesce(k.legal_name, t.customer_name) as name
+       from payments p join tickets t on t.id = p.ticket_id left join ticket_kyc k on k.ticket_id = t.id
+      where p.ticket_id <> $1 and p.reversed_at is null
+        and (($2::text is not null and p.account_no = $2) or ($3::text is not null and lower(p.upi_id) = lower($3)))`,
+    [ticketId, accountNo, upiId],
+  );
+  return rows.map((r) => r.name);
+}
+
+// ---------- hold list ----------
+
+export type Hold = {
+  id: number; name: string; phone: string; id_number: string; account_no: string;
+  source: "police" | "internal"; note: string; active: boolean; added_by_name: string | null; added_at: Date;
+};
+
+export async function listHolds(): Promise<Hold[]> {
+  return query<Hold>(
+    `select h.*, u.name as added_by_name from hold_list h left join users u on u.id = h.added_by order by h.active desc, h.id desc`,
+  );
+}
+
+/** The first active hold-list entry that matches any of the given details. Names are compared loosely by the caller. */
+export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string }): Promise<Hold | null> {
+  const [row] = await query<Hold>(
+    `select h.*, null as added_by_name from hold_list h
+      where h.active and (
+        ($1::text <> '' and right(regexp_replace(h.phone, '[^0-9]', '', 'g'), 10) = $1)
+        or ($2::text <> '' and upper(h.id_number) = $2)
+        or ($3::text <> '' and h.account_no = $3))
+      limit 1`,
+    [d.phone ? phoneKey(d.phone) : "", (d.idNumber ?? "").toUpperCase(), d.accountNo ?? ""],
+  );
+  return row ?? null;
+}
+
+export async function holdNames(): Promise<string[]> {
+  return (await query<{ name: string }>("select name from hold_list where active and name <> ''")).map((r) => r.name);
+}
+
+// ---------- audit and register ----------
+
+export type Audit = { id: number; action: string; detail: string; created_at: Date; user_name: string | null };
+
+export async function listAudit(limit = 300): Promise<Audit[]> {
+  return query<Audit>(
+    `select a.id, a.action, a.detail, a.created_at, u.name as user_name
+       from audit_log a left join users u on u.id = a.user_id order by a.id desc limit $1`,
+    [limit],
+  );
+}
+
+export type RegisterRow = {
+  id: number; number: string; signed_at: Date; customer_name: string; phone: string; total: number; paid: number;
+  legal_name: string | null; address: string | null; id_type: IdType | null; id_number: string | null; aadhaar_last4: string | null;
+  staff: string; items: string; gross: number; net: number; fine: number; payments: string;
+};
+
+/** Every completed purchase signed between two India dates (inclusive), oldest first. */
+export async function purchaseRegister(from: string, to: string): Promise<RegisterRow[]> {
+  return query<RegisterRow>(
+    `select t.id, t.number, t.signed_at, t.customer_name, t.phone, t.total,
+            (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid,
+            k.legal_name, k.address, k.id_type, k.id_number, k.aadhaar_last4, u.name as staff,
+            i.items, i.gross, i.net, i.fine,
+            coalesce((select string_agg(p.mode || ' Rs ' || p.amount || coalesce(' ref ' || p.utr, ''), '; ' order by p.id)
+                        from payments p where p.ticket_id = t.id and p.reversed_at is null), '') as payments
+       from tickets t
+       join users u on u.id = t.created_by
+       left join ticket_kyc k on k.ticket_id = t.id
+       join lateral (
+         select string_agg(it.description || ' ' || (it.gross_weight - it.deduct_weight)::numeric(10,2) || ' g at ' || it.purity || '%', '; ' order by it.id) as items,
+                sum(it.gross_weight)::float8 as gross, sum(it.gross_weight - it.deduct_weight)::float8 as net,
+                sum((it.gross_weight - it.deduct_weight) * it.purity / 100)::float8 as fine
+           from ticket_items it
+          where it.ticket_id = t.id and it.stage = case when t.estimate_at is null then 'quote' else 'melt' end
+       ) i on true
+      where t.status = 'signed'
+        and (t.signed_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date
+      order by t.signed_at`,
+    [from, to],
   );
 }

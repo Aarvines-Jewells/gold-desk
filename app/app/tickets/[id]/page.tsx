@@ -1,16 +1,24 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { acceptEstimate, addItem, declineTicket, signTicket, updateCustomer, voidTicket } from "@/app/actions";
+import { acceptEstimate, addItem, approveVariance, declineTicket, reviewFlags, saveFlags, signTicket, updateCustomer } from "@/app/actions";
 import { CustomerFields } from "@/components/CustomerFields";
 import { ItemsBlock } from "@/components/ItemsBlock";
+import { KycCard } from "@/components/KycCard";
+import { PayoutCard } from "@/components/PayoutCard";
+import { VoidForm } from "@/components/VoidForm";
 import { Notice } from "@/components/Notice";
 import { SignaturePad } from "@/components/SignaturePad";
 import { SubmitButton } from "@/components/SubmitButton";
-import { CAN_WRITE_TICKETS, requireUser } from "@/lib/auth";
-import { getBrand, getEvents, getItems, getTicket, latestSnapshot, otherTicketsForPhone, snapshotById, type Item } from "@/lib/data";
+import { CAN_PAY, CAN_WRITE_TICKETS, SENIOR, requireUser } from "@/lib/auth";
+import {
+  cashPaid, earlierKyc, getBrand, getEvents, getItems, getKyc, getPayments, getTicket, holdNames, latestSnapshot,
+  otherTicketsForPhone, snapshotById, type Item,
+} from "@/lib/data";
+import { query } from "@/lib/db";
 import { inr, inr2, when } from "@/lib/format";
 import { averagePurity, changePercent, stageTotals } from "@/lib/melt";
 import { quoteItem, type ItemQuote, type RateConfig } from "@/lib/pricing";
+import { FLAGS, fineDropPercent, kycMissing, sameName, signBlockers, type Flag } from "@/lib/rules";
 
 const STATUS_TEXT = {
   draft: "draft",
@@ -33,14 +41,22 @@ export default async function TicketPage({
   const { status } = ticket;
   const canWrite = CAN_WRITE_TICKETS.includes(user.role);
   const melted = ticket.estimate_at !== null;
-  const [items, snap, brand, events, samePhone] = await Promise.all([
+  const senior = SENIOR.includes(user.role);
+  const [items, snap, brand, events, samePhone, kyc, payments, held] = await Promise.all([
     getItems(ticket.id),
     // A draft follows today's rates. Everything later uses the rates the customer agreed to.
     status === "draft" ? latestSnapshot() : ticket.snapshot_id ? snapshotById(ticket.snapshot_id) : null,
     getBrand(),
     getEvents(ticket.id),
     otherTicketsForPhone(ticket),
+    getKyc(ticket.id),
+    status === "signed" ? getPayments(ticket.id) : [],
+    holdNames(),
   ]);
+  const earlier = !kyc && (status === "draft" || status === "signed") ? await earlierKyc(ticket) : null;
+  const kycDone = kycMissing(kyc).length === 0;
+  const cash = status === "signed" ? await cashPaid(query, ticket.phone, kyc?.id_number ?? null) : { today: 0, total: 0 };
+  const nameOnHold = held.some((n) => sameName(n, ticket.customer_name) || (kyc !== null && sameName(n, kyc.legal_name)));
   const live = (list: Item[], config: RateConfig | undefined): (ItemQuote | null)[] =>
     list.map((it) => (config ? quoteItem(config, { netWeight: it.net_weight, purity: it.purity }) : null));
   const sum = (qs: (ItemQuote | null)[]) => qs.reduce((s, q) => s + (q?.payout ?? 0), 0);
@@ -58,18 +74,32 @@ export default async function TicketPage({
   const marketTotal = finalQuotes.reduce((s, q) => s + (q?.marketValue ?? 0), 0);
   const est = stageTotals(quoteItems, quoteTotal);
   const fin = stageTotals(meltItems, meltTotal);
+  const drop = fineDropPercent(est.fine, fin.fine);
+  const needsVarianceApproval = status === "melting" && meltItems.length > 0 && drop > brand.varianceLimit && ticket.variance_approved_by === null;
+  // Everything that still stands between the customer and a signature.
+  const blockers = signBlockers({
+    kyc, total: finalTotal, panGate: brand.panGate, flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    melt: status === "melting" ? { dropPercent: drop, threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null } : undefined,
+  });
+  const blockerNote = (
+    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+      <p className="font-semibold">The customer cannot sign yet:</p>
+      <ul className="ml-5 list-disc">{blockers.map((b) => <li key={b}>{b}</li>)}</ul>
+    </div>
+  );
+  const statusText = status === "signed" ? (ticket.paid >= (ticket.total ?? 0) ? "signed and paid" : "signed, payment due") : STATUS_TEXT[status];
 
   return (
     <>
       <Notice error={error} />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-bold">{ticket.number} <span className="text-base font-medium text-stone-500">({STATUS_TEXT[status]})</span></h1>
+          <h1 className="text-xl font-bold">{ticket.number} <span className="text-base font-medium text-stone-500">({statusText})</span></h1>
           <p className="text-sm text-stone-600">
             {ticket.customer_name} · {ticket.phone} · {ticket.visit_type === "doorstep" ? `Doorstep: ${ticket.address}` : "At the shop"} · {when(ticket.created_at)}
           </p>
         </div>
-        {status === "signed" && <a className="btn" href={`/app/tickets/${ticket.id}/slip`} target="_blank">Open slip (PDF)</a>}
+        {status === "signed" && <a className="btn" href={`/app/tickets/${ticket.id}/slip`} target="_blank">Open voucher (PDF)</a>}
       </div>
 
       {samePhone > 0 && (
@@ -78,6 +108,60 @@ export default async function TicketPage({
           <Link className="font-semibold underline" href={`/app?q=${encodeURIComponent(ticket.phone)}`}>Show them</Link>
         </p>
       )}
+
+      {nameOnHold && (
+        <p role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm font-semibold text-red-900">
+          A person with this name is on the hold list. Check the ID carefully and ask the owner before buying.
+        </p>
+      )}
+
+      {status !== "void" && status !== "declined" || kyc ? (
+        <KycCard ticket={ticket} kyc={kyc} earlier={earlier} canWrite={canWrite} senior={senior} />
+      ) : null}
+
+      {(status === "draft" && canWrite) || ticket.flags.length > 0 ? (
+        <section className="card mb-4">
+          <h2 className="mb-2 font-semibold">Red-flag check</h2>
+          {ticket.flags.length > 0 && (
+            <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900">
+              <p className="font-semibold">Recorded: {ticket.flags.map((f) => FLAGS[f as Flag] ?? f).join(", ")}</p>
+              {ticket.flag_note && <p>{ticket.flag_note}</p>}
+              <p className="mt-1">{ticket.flags_reviewed_by ? `Reviewed and allowed: ${ticket.flags_review_note}` : "Waiting for the owner or a manager to review."}</p>
+            </div>
+          )}
+          {status === "draft" && canWrite && (
+            <details open={false}>
+              <summary className="cursor-pointer text-sm font-medium text-amber-800">{ticket.flags.length > 0 ? "Change the red flags" : "Something looks wrong? Record it here"}</summary>
+              <form action={saveFlags} className="mt-3 space-y-3">
+                <input type="hidden" name="ticket_id" value={ticket.id} />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {Object.entries(FLAGS).map(([k, label]) => (
+                    <label key={k} className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" name={`flag_${k}`} className="mt-1 size-4" defaultChecked={ticket.flags.includes(k)} />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+                <div>
+                  <label className="label" htmlFor="flag_note">What you noticed</label>
+                  <input className="input" id="flag_note" name="flag_note" maxLength={300} defaultValue={ticket.flag_note ?? ""} />
+                </div>
+                <SubmitButton className="btn-ghost" pendingText="Saving…">Save red flags</SubmitButton>
+              </form>
+            </details>
+          )}
+          {status === "draft" && senior && ticket.flags.length > 0 && !ticket.flags_reviewed_by && (
+            <form action={reviewFlags} className="mt-3 flex flex-wrap items-end gap-2 border-t border-stone-200 pt-3">
+              <input type="hidden" name="ticket_id" value={ticket.id} />
+              <div className="min-w-48 flex-1">
+                <label className="label" htmlFor="review_note">What you checked before allowing this purchase</label>
+                <input className="input" id="review_note" name="review_note" required minLength={5} maxLength={300} />
+              </div>
+              <SubmitButton pendingText="Saving…">Allow the purchase</SubmitButton>
+            </form>
+          )}
+        </section>
+      ) : null}
 
       <section className="card mb-4">
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -144,6 +228,26 @@ export default async function TicketPage({
               <p className="mt-1 text-xs text-stone-500">Both columns use the 24K rate the estimate was accepted at, so the change comes only from the melt.</p>
             </div>
           )}
+          {meltItems.length > 0 && drop > brand.varianceLimit && (
+            <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <p className="font-semibold">Pure gold fell {drop.toFixed(2)}% in the melt, above the {brand.varianceLimit}% limit.</p>
+              {ticket.variance_approved_by ? (
+                <p>Approved: {ticket.variance_note}</p>
+              ) : (
+                <p>Take a second reading with a different member of staff. The owner or a manager must approve before the customer can sign.</p>
+              )}
+              {needsVarianceApproval && senior && (
+                <form action={approveVariance} className="mt-2 flex flex-wrap items-end gap-2">
+                  <input type="hidden" name="ticket_id" value={ticket.id} />
+                  <div className="min-w-48 flex-1">
+                    <label className="label" htmlFor="variance_note">Why this loss is accepted</label>
+                    <input className="input" id="variance_note" name="variance_note" required minLength={5} maxLength={300} placeholder="Second XRF reading by another person matched" />
+                  </div>
+                  <SubmitButton pendingText="Saving…">Approve the melt loss</SubmitButton>
+                </form>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -154,8 +258,8 @@ export default async function TicketPage({
               Owner only: gold value at market {inr(marketTotal)}, you keep {inr(marketTotal - finalTotal)} ({(((marketTotal - finalTotal) / marketTotal) * 100).toFixed(2)}%) before refiner and costs.
             </p>
           )}
-          {finalTotal > 0 && status !== "void" && (
-            <p>{finalTotal <= brand.cashLimit ? `Can be paid in cash (limit ${inr(brand.cashLimit)}).` : `Above the cash limit of ${inr(brand.cashLimit)}: pay by bank transfer only.`}</p>
+          {finalTotal > 0 && (status === "draft" || status === "melting") && (
+            <p>At most {inr(brand.cashLimit)} can be paid in cash to one customer in a day. {finalTotal > brand.cashLimit ? "The rest of this payout goes by UPI or bank transfer." : ""}</p>
           )}
         </div>
       )}
@@ -203,6 +307,7 @@ export default async function TicketPage({
           <p className="mb-3 text-sm text-stone-600">
             Turn the screen to the customer. Buy the items as they are for {inr(quoteTotal)}, or take {inr(quoteTotal)} as an estimate and melt them to fix the final payout.
           </p>
+          {blockers.length > 0 ? blockerNote : (
           <form className="space-y-3">
             <input type="hidden" name="ticket_id" value={ticket.id} />
             <input type="hidden" name="snapshot_id" value={snap.id} />
@@ -220,6 +325,7 @@ export default async function TicketPage({
               <SubmitButton formAction={acceptEstimate} className="btn-ghost" pendingText="Saving…">Accept as estimate and agree to melting</SubmitButton>
             </div>
           </form>
+          )}
           <form action={declineTicket} className="mt-4 border-t border-stone-200 pt-3">
             <input type="hidden" name="ticket_id" value={ticket.id} />
             <SubmitButton className="btn-ghost" pendingText="Saving…">Customer declined the quote</SubmitButton>
@@ -237,6 +343,7 @@ export default async function TicketPage({
               <p className="mb-3 text-sm text-stone-600">
                 Turn the screen to the customer. The estimate was {inr(quoteTotal)}. After melting, the final payout is {inr(meltTotal)}.
               </p>
+              {blockers.length > 0 ? blockerNote : (
               <form action={signTicket} className="space-y-3">
                 <input type="hidden" name="ticket_id" value={ticket.id} />
                 <input type="hidden" name="snapshot_id" value={snap.id} />
@@ -248,6 +355,7 @@ export default async function TicketPage({
                 <SignaturePad />
                 <SubmitButton pendingText="Saving…">Accept final payout and sign</SubmitButton>
               </form>
+              )}
             </>
           )}
           <form action={declineTicket} className="mt-4 border-t border-stone-200 pt-3">
@@ -277,8 +385,15 @@ export default async function TicketPage({
               </figure>
             )}
           </div>
-          {status === "signed" && <p className="mt-2 text-sm text-stone-600">Payout is not recorded yet. Payment and KYC capture arrive in the next stage.</p>}
         </section>
+      )}
+
+      {status === "signed" && (
+        <PayoutCard
+          ticket={ticket} payments={payments} kycName={kycDone && kyc ? kyc.legal_name : null}
+          cashRoom={Math.max(0, brand.cashLimit - cash.today)} cashLimit={brand.cashLimit} cashTotal={cash.total} pmlaCash={brand.pmlaCash}
+          canPay={CAN_PAY.includes(user.role)} isOwner={user.role === "owner"}
+        />
       )}
 
       {canWrite && status === "draft" && (
@@ -295,14 +410,7 @@ export default async function TicketPage({
       {user.role === "owner" && status === "draft" && (
         <details className="card mb-4">
           <summary className="cursor-pointer font-semibold">Void this ticket</summary>
-          <form action={voidTicket} className="mt-3 flex max-w-lg flex-wrap items-end gap-2">
-            <input type="hidden" name="ticket_id" value={ticket.id} />
-            <div className="min-w-48 flex-1">
-              <label className="label" htmlFor="reason">Reason</label>
-              <input className="input" id="reason" name="reason" required minLength={3} maxLength={200} placeholder="Test entry, duplicate, entered by mistake" />
-            </div>
-            <SubmitButton className="btn-ghost" pendingText="Voiding…">Void ticket</SubmitButton>
-          </form>
+          <VoidForm ticketId={ticket.id} number={ticket.number} />
           <p className="mt-2 text-xs text-stone-500">A voided ticket stays in the list for the record but can no longer be used.</p>
         </details>
       )}

@@ -10,7 +10,11 @@ Gold-buying desk for a trading name of Aarvines Jewells Pvt Ltd: live payout rat
   - Every publish is stored as a new, unchangeable snapshot.
 - **Tickets** (`/app`): customer, items (gross weight, stone weight, purity), live quote, on-screen signature, decline.
 - **Slip** (PDF) with a QR code that opens a public verification page (`/v/<code>`).
-- **Roles**: owner, counter, field (sees own tickets only), accountant (read-only).
+- **Roles**: owner, manager (approvals, register, hold list), counter, field (sees own tickets only), accountant (records payments).
+- **KYC gate**: no signature and no payout until the customer's ID details, ID photo, live photo and a staff check are on the ticket. A full Aadhaar number is refused everywhere; only the last 4 digits can be kept, with consent.
+- **Payout**: payments are recorded against a signed ticket by cash, UPI or bank transfer, to the customer's own account only (the owner can allow an exception with a reason). Cash is capped per customer per day across all their tickets.
+- **Checks before signing**: red-flag checklist with owner or manager review, PAN or Form 60 above a threshold, and approval of a large melt loss.
+- **Purchase register** (`/app/register`) with CSV export, **hold list** (`/app/holds`) and **audit log** (`/app/audit`).
 - Signed and declined tickets are frozen by database triggers, not only by the screens.
 
 Not built yet: KYC capture, payout recording, owner override PIN, lots and dealer settlement, reports, audit log, offline drafts.

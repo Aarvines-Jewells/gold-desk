@@ -1,0 +1,155 @@
+// Compliance rules that do not need the database, so they can be unit tested.
+
+export const ID_TYPES = {
+  pan: "PAN card",
+  form60: "No PAN: Form 60 declaration with another ID",
+  passport: "Passport",
+  driving_licence: "Driving licence",
+  voter_id: "Voter ID",
+} as const;
+export type IdType = keyof typeof ID_TYPES;
+
+export const FLAGS = {
+  no_id: "No ID, or reluctant to show one",
+  hurry: "In an unusual hurry",
+  price_insensitive: "Does not care about the price",
+  fresh_cut_marks: "Fresh cut marks on the item",
+  stones_removed: "Stones freshly removed",
+  not_id_holder: "Seller is not the person on the ID",
+  pressure: "Someone else is pressing the seller",
+  repeat_seller: "Sells unusually often",
+} as const;
+export type Flag = keyof typeof FLAGS;
+
+export const PAY_MODES = { cash: "Cash", upi: "UPI", imps: "IMPS", neft: "NEFT", rtgs: "RTGS" } as const;
+export type PayMode = keyof typeof PAY_MODES;
+
+const PAN = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+const IFSC = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const UPI = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z][a-zA-Z0-9.-]{1,63}$/;
+
+export const isPan = (s: string) => PAN.test(s);
+export const isIfsc = (s: string) => IFSC.test(s);
+export const isUpi = (s: string) => UPI.test(s);
+export const isAccountNo = (s: string) => /^[0-9]{9,18}$/.test(s);
+
+/** True for anything that is a full 12-digit Aadhaar number once spaces and dashes are removed. */
+export const looksLikeAadhaar = (s: string) => /^[0-9]{12}$/.test(s.replace(/[^0-9A-Za-z]/g, ""));
+
+/** An Indian mobile number as 10 digits, or null. Accepts spaces, dashes and a +91 / 0 prefix. */
+export function mobile(raw: string): string | null {
+  let d = raw.replace(/[\s()-]/g, "");
+  if (d.startsWith("+91")) d = d.slice(3);
+  else if (d.length === 12 && d.startsWith("91")) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  return /^[6-9][0-9]{9}$/.test(d) ? d : null;
+}
+
+/** The last 10 digits, used to recognise the same phone however it was typed. */
+export const phoneKey = (raw: string) => raw.replace(/\D/g, "").slice(-10);
+
+/** Age in whole years on a given day. Dates are yyyy-mm-dd. */
+export function ageOn(dob: string, today: string): number {
+  const [y, m, d] = dob.split("-").map(Number);
+  const [ty, tm, td] = today.split("-").map(Number);
+  return ty - y - (tm < m || (tm === m && td < d) ? 1 : 0);
+}
+
+/** Today's date in India as yyyy-mm-dd. */
+export const todayIST = (now = new Date()) => new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+
+const nameWords = (s: string) =>
+  s.toUpperCase().replace(/[^A-Z ]/g, " ").split(/\s+/)
+    .filter((w) => w && !["MR", "MRS", "MS", "SHRI", "SMT", "KUMARI", "DR"].includes(w)).sort();
+
+/** The account holder is the customer when the same words make up both names, in any order. */
+export function sameName(a: string, b: string): boolean {
+  const x = nameWords(a), y = nameWords(b);
+  return x.length > 0 && x.length === y.length && x.every((w, i) => w === y[i]);
+}
+
+/** Shows only the last four characters. */
+export const mask = (s: string | null | undefined) => (s ? (s.length <= 4 ? s : "X".repeat(s.length - 4) + s.slice(-4)) : "");
+
+export type KycInput = {
+  legal_name: string; dob: string; address: string; id_type: string; id_number: string;
+  aadhaar_last4: string; aadhaar_consent: boolean; data_consent: boolean;
+};
+
+/** The first problem with what was typed into the KYC form, or null. */
+export function kycProblem(k: KycInput, today: string): string | null {
+  if (k.legal_name.length < 3 || k.legal_name.length > 80) return "Enter the full name exactly as it is on the ID.";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(k.dob) || Number.isNaN(Date.parse(k.dob)) || k.dob > today) return "Enter the date of birth.";
+  const age = ageOn(k.dob, today);
+  if (age < 18) return "The seller must be 18 or older.";
+  if (age > 120) return "Check the date of birth.";
+  if (k.address.length < 10 || k.address.length > 300) return "Enter the full home address (at least 10 characters).";
+  if (!(k.id_type in ID_TYPES)) return "Choose the type of ID.";
+  if (looksLikeAadhaar(k.id_number)) return "Do not enter a full Aadhaar number. Use PAN or another ID here, and record only the last 4 Aadhaar digits below.";
+  if (k.id_type === "pan" ? !isPan(k.id_number) : !/^[A-Z0-9/-]{5,20}$/.test(k.id_number))
+    return k.id_type === "pan" ? "A PAN is 5 letters, 4 digits and a letter, for example ABCDE1234F." : "Enter the ID number: 5 to 20 letters and digits.";
+  if (k.aadhaar_last4 && !/^[0-9]{4}$/.test(k.aadhaar_last4)) return "Enter only the last 4 digits of the Aadhaar number.";
+  if (k.aadhaar_last4 && !k.aadhaar_consent) return "Tick the customer's consent to record the last 4 Aadhaar digits, or leave them blank.";
+  if (!k.data_consent) return "The customer must agree to their details being recorded.";
+  return null;
+}
+
+export type KycState = {
+  id_type: string; id_file: number | null; photo_file: number | null; verified_by: number | null;
+} | null;
+
+/** What is still missing before the customer's identity counts as checked. Empty means complete. */
+export function kycMissing(k: KycState): string[] {
+  if (!k) return ["Customer details and ID"];
+  const out: string[] = [];
+  if (!k.id_file) out.push("Photo of the ID");
+  if (!k.photo_file) out.push("Photo of the customer");
+  if (!k.verified_by) out.push("Staff confirmation that the original ID was seen");
+  return out;
+}
+
+/** How far the pure gold fell from the estimate to the melt result, in percent. 0 when it did not fall. */
+export const fineDropPercent = (estimateFine: number, meltFine: number) =>
+  estimateFine > 0 && meltFine < estimateFine ? ((estimateFine - meltFine) / estimateFine) * 100 : 0;
+
+export type SignCheck = {
+  kyc: KycState; total: number; panGate: number;
+  flags: string[]; flagsReviewed: boolean;
+  /** Only for the final signature after melting. */
+  melt?: { dropPercent: number; threshold: number; approved: boolean };
+};
+
+/** Everything that stops the customer from signing. Empty means they may sign. */
+export function signBlockers(c: SignCheck): string[] {
+  const missing = kycMissing(c.kyc);
+  const out = missing.length > 0 ? [`KYC is not complete. Still needed: ${missing.join(", ").toLowerCase()}.`] : [];
+  if (c.kyc && c.total > c.panGate && !["pan", "form60"].includes(c.kyc.id_type))
+    out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")}, so the ID must be a PAN or a Form 60 declaration.`);
+  if (c.flags.length > 0 && !c.flagsReviewed) out.push("Red flags were recorded. The owner or a manager must review them first.");
+  if (c.melt && c.melt.dropPercent > c.melt.threshold && !c.melt.approved)
+    out.push(`Pure gold fell ${c.melt.dropPercent.toFixed(2)}% in the melt, above the ${c.melt.threshold}% limit. The owner or a manager must approve it first.`);
+  return out;
+}
+
+export type PayInput = {
+  mode: string; amount: number; holder_name: string; account_no: string; account_no2: string;
+  ifsc: string; upi_id: string; utr: string;
+};
+
+/** The first problem with a payment as typed, or null. Limits that need the database are checked separately. */
+export function paymentProblem(p: PayInput, remaining: number): string | null {
+  if (!(p.mode in PAY_MODES)) return "Choose how the money is paid.";
+  if (!Number.isInteger(p.amount) || p.amount <= 0) return "Enter the amount in whole rupees.";
+  if (p.amount > remaining) return `Only Rs ${remaining.toLocaleString("en-IN")} is left to pay on this ticket.`;
+  if (p.mode === "cash") return null;
+  if (p.holder_name.length < 3) return "Enter the account holder's name as the bank or UPI app shows it.";
+  if (p.mode === "upi") {
+    if (!isUpi(p.upi_id)) return "Enter a valid UPI ID, for example name@bank.";
+  } else {
+    if (!isAccountNo(p.account_no)) return "The account number must be 9 to 18 digits.";
+    if (p.account_no !== p.account_no2) return "The two account numbers do not match. Enter them again.";
+    if (!isIfsc(p.ifsc)) return "The IFSC is 4 letters, a zero, then 6 letters or digits, for example HDFC0001234.";
+  }
+  if (!/^[A-Za-z0-9]{6,30}$/.test(p.utr)) return "Enter the bank reference (UTR) of the transfer: 6 to 30 letters and digits.";
+  return null;
+}

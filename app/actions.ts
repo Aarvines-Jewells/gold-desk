@@ -5,13 +5,13 @@ import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { CAN_WRITE_TICKETS, ROLES, endSession, requireUser, startSession } from "@/lib/auth";
+import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
-import { DEFAULT_BRAND, getItems, getTicket, latestSnapshot, snapshotById, type Item, type Ticket } from "@/lib/data";
+import { DEFAULT_BRAND, getBrand, getItems, getKyc, holdMatch, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { stageTotals } from "@/lib/melt";
 import { quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
-
-const fail = (path: string, message: string): never =>
-  redirect(`${path}${path.includes("?") ? "&" : "?"}error=${encodeURIComponent(message)}`);
+import { FLAGS, fineDropPercent, mobile, signBlockers } from "@/lib/rules";
+import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 // ---------- login ----------
 
@@ -85,28 +85,44 @@ export async function publishRates(_prev: string | null, form: FormData): Promis
 // ---------- settings (owner) ----------
 
 export async function saveBrand(form: FormData) {
-  await requireUser(["owner"]);
+  const owner = await requireUser(["owner"]);
   const s = (k: string, max: number) => String(form.get(k) ?? "").trim().slice(0, max);
-  const cashLimit = Number(form.get("cashLimit"));
+  const n = (k: string) => Number(form.get(k));
+  const gstin = s("gstin", 15).toUpperCase(), pan = s("pan", 10).toUpperCase();
   if (!s("brandName", 60)) fail("/app/settings", "Enter the trading name.");
-  if (!(cashLimit >= 0 && cashLimit <= 200000)) fail("/app/settings", "Enter a valid cash limit.");
-  const value = {
+  if (s("address", 200).length < 10 || s("phone", 20).length < 8) fail("/app/settings", "Enter the business address and phone. They are printed on every purchase voucher.");
+  if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) fail("/app/settings", "That GSTIN is not in the right format. Leave it blank if you do not have it to hand.");
+  if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) fail("/app/settings", "That business PAN is not in the right format.");
+  if (!(n("cashLimit") >= 0 && n("cashLimit") <= 200000)) fail("/app/settings", "Enter a cash limit between 0 and 2,00,000.");
+  if (!(n("panGate") >= 0 && n("panGate") <= 10000000)) fail("/app/settings", "Enter a valid PAN threshold.");
+  if (!(n("pmlaCash") >= 0)) fail("/app/settings", "Enter a valid cash reporting threshold.");
+  if (!(n("varianceLimit") >= 0 && n("varianceLimit") <= 100)) fail("/app/settings", "The melt loss limit is a percentage between 0 and 100.");
+  const value: Brand = {
     brandName: s("brandName", 60),
     legalName: s("legalName", 80) || DEFAULT_BRAND.legalName,
     address: s("address", 200),
     phone: s("phone", 20),
-    cashLimit: Math.round(cashLimit),
+    gstin, pan,
+    cashLimit: Math.round(n("cashLimit")),
+    panGate: Math.round(n("panGate")),
+    pmlaCash: Math.round(n("pmlaCash")),
+    varianceLimit: Math.round(n("varianceLimit") * 100) / 100,
   };
+  const before = await getBrand();
+  const changed = (Object.keys(value) as (keyof Brand)[])
+    .filter((k) => value[k] !== before[k])
+    .map((k) => `${k}: ${before[k] === "" ? "(blank)" : before[k]} -> ${value[k] === "" ? "(blank)" : value[k]}`);
   await query(
     "insert into settings (key, value) values ('brand', $1::text::jsonb) on conflict (key) do update set value = excluded.value",
     [JSON.stringify(value)],
   );
+  if (changed.length > 0) await audit(owner.id, "Settings changed", changed.join("; "));
   revalidatePath("/", "layout");
   redirect("/app/settings?saved=1");
 }
 
 export async function createUser(form: FormData) {
-  await requireUser(["owner"]);
+  const owner = await requireUser(["owner"]);
   const parsed = z
     .object({
       name: z.string().trim().min(2).max(60),
@@ -122,6 +138,7 @@ export async function createUser(form: FormData) {
   await query("insert into users (email, name, role, password_hash) values ($1,$2,$3,$4)", [
     email, name, role, await bcrypt.hash(password, 12),
   ]);
+  await audit(owner.id, "Staff member added", `${name} (${email}) as ${role}`);
   revalidatePath("/app/settings");
   redirect("/app/settings?saved=1");
 }
@@ -131,7 +148,8 @@ export async function setUserActive(form: FormData) {
   const id = Number(form.get("id"));
   const active = form.get("active") === "1";
   if (id === me.id) fail("/app/settings", "You cannot deactivate your own account.");
-  await query("update users set active = $1 where id = $2", [active, id]);
+  const [u] = await query<{ email: string }>("update users set active = $1 where id = $2 returning email", [active, id]);
+  if (u) await audit(me.id, active ? "Staff member reactivated" : "Staff member deactivated", u.email);
   revalidatePath("/app/settings");
   redirect("/app/settings");
 }
@@ -141,13 +159,9 @@ export async function setUserActive(form: FormData) {
 const itemLine = (d: { description: string; gross_weight: number; deduct_weight: number; purity: number }) =>
   `${d.description}: ${(d.gross_weight - d.deduct_weight).toFixed(3)} g net at ${d.purity.toFixed(2)}%`;
 
-async function logEvent(q: Query, ticketId: number, userId: number, action: string, detail = "") {
-  await q("insert into ticket_events (ticket_id, user_id, action, detail) values ($1,$2,$3,$4)", [ticketId, userId, action, detail.slice(0, 300)]);
-}
-
 const customerSchema = z.object({
   customer_name: z.string().trim().min(2).max(80),
-  phone: z.string().trim().regex(/^[+0-9 ]{10,15}$/),
+  phone: z.string().trim().max(20),
   source: z.enum(["walk-in", "whatsapp", "google", "referral", "instagram", "other"]),
   visit_type: z.enum(["shop", "doorstep"]),
   address: z.string().trim().max(300).optional(),
@@ -160,12 +174,13 @@ function customerProblem(form: FormData) {
     return {
       error:
         field === "customer_name" ? "Enter the customer's name (at least 2 letters)."
-        : field === "phone" ? "Enter a valid phone number: 10 to 15 digits."
         : "Check the customer details.",
     };
   }
+  const phone = mobile(parsed.data.phone);
+  if (!phone) return { error: "Enter a 10-digit Indian mobile number starting with 6, 7, 8 or 9." };
   if (parsed.data.visit_type === "doorstep" && !parsed.data.address) return { error: "A doorstep visit needs an address." };
-  return { data: parsed.data };
+  return { data: { ...parsed.data, phone } };
 }
 
 export type TicketFormState = { error: string; values: Record<string, string> } | null;
@@ -180,6 +195,13 @@ export async function createTicket(_prev: TicketFormState, form: FormData): Prom
     return { error: r.error, values };
   }
   const d = r.data;
+  const held = await holdMatch({ phone: d.phone });
+  if (held) {
+    await audit(user.id, "Hold list match: ticket refused", `Phone ${d.phone}, name given ${d.customer_name}. Entry: ${held.note}`);
+    const values: Record<string, string> = {};
+    for (const k of ["customer_name", "phone", "source", "visit_type", "address"]) values[k] = String(form.get(k) ?? "").slice(0, 300);
+    return { error: "This phone number is on the hold list. Do not buy from this person. Tell the owner now.", values };
+  }
   const id = await tx(async (q) => {
     const [{ id }] = await q<{ id: number }>(
       `insert into tickets (customer_name, phone, source, visit_type, address, created_by)
@@ -191,17 +213,6 @@ export async function createTicket(_prev: TicketFormState, form: FormData): Prom
     return id;
   });
   redirect(`/app/tickets/${id}`);
-}
-
-/** Loads a ticket the user may change, and checks it is in one of the allowed states. */
-async function openTicket(form: FormData, allowed: Ticket["status"][] = ["draft"]) {
-  const user = await requireUser(CAN_WRITE_TICKETS);
-  const id = Number(form.get("ticket_id"));
-  const ticket = Number.isInteger(id) ? await getTicket(user, id) : null;
-  if (!ticket) redirect("/app");
-  const path = `/app/tickets/${id}`;
-  if (!allowed.includes(ticket.status)) fail(path, "This ticket has moved on. Check its current state below.");
-  return { user, ticket, path };
 }
 
 export async function updateCustomer(form: FormData) {
@@ -224,6 +235,7 @@ export async function voidTicket(form: FormData) {
   const { ticket, path } = await openTicket(form);
   const reason = String(form.get("reason") ?? "").trim().slice(0, 200);
   if (reason.length < 3) fail(path, "Give a short reason for voiding this ticket.");
+  if (form.get("confirm_number") !== ticket.number) fail(path, "Voiding was not confirmed, so nothing was changed.");
   await tx(async (q) => {
     await logEvent(q, ticket.id, owner.id, "Ticket voided", reason);
     await q("update tickets set status = 'void' where id = $1 and status = 'draft'", [ticket.id]);
@@ -257,6 +269,8 @@ export async function addItem(form: FormData) {
       [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote"],
     );
     await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added", `${itemLine(d)}, tested by ${source}`);
+    // A changed melt result has to be looked at again.
+    if (melt) await q("update tickets set variance_approved_by = null, variance_note = null where id = $1", [ticket.id]);
   });
   revalidatePath(path);
   redirect(path);
@@ -270,6 +284,7 @@ export async function removeItem(form: FormData) {
     await tx(async (q) => {
       await q("delete from ticket_items where id = $1 and ticket_id = $2", [item.id, ticket.id]);
       await logEvent(q, ticket.id, user.id, stage === "melt" ? "Melt result removed" : "Item removed", itemLine(item));
+      if (stage === "melt") await q("update tickets set variance_approved_by = null, variance_note = null where id = $1", [ticket.id]);
     });
   revalidatePath(path);
   redirect(path);
@@ -297,6 +312,25 @@ async function freezeQuotes(q: Query, config: RateConfig, items: Item[]) {
 const sumPayout = (config: RateConfig, items: Item[]) =>
   items.reduce((s, it) => s + quoteItem(config, { netWeight: it.net_weight, purity: it.purity }).payout, 0);
 
+/** How far the pure gold fell between the counter estimate and the melt result, in percent. */
+function meltDrop(all: Item[]) {
+  const fine = (stage: Item["stage"]) => stageTotals(all.filter((it) => it.stage === stage), 0).fine;
+  return fineDropPercent(fine("quote"), fine("melt"));
+}
+
+/** Stops a signature while KYC, red flags, the PAN rule or a melt loss still need attention. */
+async function mustBeClearToSign(ticket: Ticket, path: string, total: number, all: Item[], finalAfterMelt: boolean) {
+  const [kyc, brand] = await Promise.all([getKyc(ticket.id), getBrand()]);
+  const blockers = signBlockers({
+    kyc, total, panGate: brand.panGate,
+    flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    melt: finalAfterMelt
+      ? { dropPercent: meltDrop(all), threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null }
+      : undefined,
+  });
+  if (blockers.length > 0) fail(path, blockers[0]);
+}
+
 /**
  * Closes a ticket with the customer's signature.
  * Draft: the quote on today's rates is the final payout.
@@ -308,15 +342,17 @@ export async function signTicket(form: FormData) {
   const signature = readSignature(form, path);
   const snap = melt ? await snapshotById(ticket.snapshot_id!) : await latestSnapshot();
   if (!snap) fail(path, "No rates are published yet.");
-  const items = (await getItems(ticket.id)).filter((it) => it.stage === (melt ? "melt" : "quote"));
+  const all = await getItems(ticket.id);
+  const items = all.filter((it) => it.stage === (melt ? "melt" : "quote"));
   if (items.length === 0) fail(path, melt ? "Record the weight and purity after melting first." : "Add at least one item first.");
   const total = sumPayout(snap!.config, items);
+  await mustBeClearToSign(ticket, path, total, all, melt);
   // The customer signs for the figures on screen. If they moved meanwhile, show the new quote first.
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
   await tx(async (q) => {
     await freezeQuotes(q, snap!.config, items);
-    await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", `Rs ${total.toLocaleString("en-IN")}`);
+    await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", rupees(total));
     await q(
       `update tickets set status = 'signed', snapshot_id = $1, total = $2, signature = $3,
               signed_at = now(), verify_code = $4 where id = $5 and status = $6`,
@@ -336,6 +372,7 @@ export async function acceptEstimate(form: FormData) {
   const items = await getItems(ticket.id);
   if (items.length === 0) fail(path, "Add at least one item first.");
   const total = sumPayout(snap!.config, items);
+  await mustBeClearToSign(ticket, path, total, items, false);
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "Rates changed while this ticket was open. Review the updated estimate and sign again.");
   await tx(async (q) => {
@@ -365,6 +402,51 @@ export async function declineTicket(form: FormData) {
       total === null ? "" : `Offer was Rs ${total.toLocaleString("en-IN")}${melt ? ". Melted gold returned to the customer." : ""}`,
     );
     await q("update tickets set status = 'declined', snapshot_id = $1, total = $2 where id = $3", [snap?.id ?? null, total, ticket.id]);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+// ---------- red flags and approvals ----------
+
+export async function saveFlags(form: FormData) {
+  const { user, ticket, path } = await openTicket(form);
+  const flags = Object.keys(FLAGS).filter((f) => form.get("flag_" + f) === "on");
+  const note = String(form.get("flag_note") ?? "").trim().slice(0, 300);
+  if (flags.length > 0 && note.length < 5) fail(path, "Describe what you noticed, so the reviewer knows what to check.");
+  await tx(async (q) => {
+    // Changing the flags always sends the ticket back for review.
+    await q("update tickets set flags = $1::text::jsonb, flag_note = $2, flags_reviewed_by = null, flags_review_note = null where id = $3", [
+      JSON.stringify(flags), flags.length > 0 ? note : null, ticket.id,
+    ]);
+    await logEvent(q, ticket.id, user.id, flags.length > 0 ? "Red flags recorded" : "Red flags cleared",
+      flags.length > 0 ? `${flags.map((f) => FLAGS[f as keyof typeof FLAGS]).join(", ")}. ${note}` : "");
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+export async function reviewFlags(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft"], SENIOR);
+  const note = String(form.get("review_note") ?? "").trim().slice(0, 300);
+  if (ticket.flags.length === 0) fail(path, "There are no red flags to review.");
+  if (note.length < 5) fail(path, "Say what you checked before allowing this purchase.");
+  await tx(async (q) => {
+    await q("update tickets set flags_reviewed_by = $1, flags_review_note = $2 where id = $3", [user.id, note, ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Red flags reviewed, purchase allowed", note);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+export async function approveVariance(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["melting"], SENIOR);
+  const note = String(form.get("variance_note") ?? "").trim().slice(0, 300);
+  if (note.length < 5) fail(path, "Say why the melt loss is accepted, for example a second reading you took.");
+  const drop = meltDrop(await getItems(ticket.id));
+  await tx(async (q) => {
+    await q("update tickets set variance_approved_by = $1, variance_note = $2 where id = $3", [user.id, note, ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Melt loss approved", `Pure gold fell ${drop.toFixed(2)}%. ${note}`);
   });
   revalidatePath(path);
   redirect(path);
