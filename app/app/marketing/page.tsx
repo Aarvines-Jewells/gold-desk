@@ -16,8 +16,8 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
     [storeId],
   );
   const leads = await query<{ source: string; leads: number; won: number; revenue: number }>(
-    `select coalesce(nullif(source, ''), channel) as source, count(*)::int as leads,
-            count(*) filter (where status = 'won')::int as won,
+    `select coalesce(nullif(l.source, ''), l.channel) as source, count(*)::int as leads,
+            count(*) filter (where l.status = 'won')::int as won,
             coalesce(sum(t.total), 0)::float8 as revenue
        from leads l left join tickets t on t.id = l.ticket_id and t.status = 'signed'
       where ($1::int is null or l.store_id = $1)
