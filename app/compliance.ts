@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache";
 import { CAN_PAY, SENIOR, requireUser } from "@/lib/auth";
 import { cashPaid, getBrand, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
 import { query, tx } from "@/lib/db";
-import { ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
+import { CUSTODY, ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 export type FormState = { error: string; values: Record<string, string> } | null;
@@ -231,4 +231,75 @@ export async function setHoldActive(form: FormData) {
   if (row) await audit(user.id, active ? "Hold list entry switched on" : "Hold list entry switched off", `#${row.id} ${row.name} ${row.phone}`.trim());
   revalidatePath("/app/holds");
   redirect("/app/holds");
+}
+
+// ---------- scales and XRF machines (owner) ----------
+
+const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+
+export async function addDevice(form: FormData) {
+  const owner = await requireUser(["owner"]);
+  const kind = form.get("kind") === "xrf" ? "xrf" : "scale";
+  const label = text(form, "label", 60);
+  if (label.length < 2) fail("/app/settings", "Give the device a name staff will recognise, for example Counter scale 1.");
+  if (kind === "scale") {
+    const cls = text(form, "accuracy_class", 2), cert = text(form, "certificate_no", 60);
+    const on = text(form, "verified_on", 10), until = text(form, "valid_until", 10);
+    const location = form.get("location") === "portable" ? "portable" : "shop";
+    if (cls !== "I" && cls !== "II") fail("/app/settings", "Jewellery scales must be accuracy class I or II.");
+    if (cert.length < 2) fail("/app/settings", "Enter the verification certificate number.");
+    if (!isDate(on) || !isDate(until) || until < on) fail("/app/settings", "Enter the date the scale was verified and the date the certificate runs out.");
+    await query(
+      `insert into devices (kind, label, accuracy_class, certificate_no, verified_on, valid_until, location, added_by)
+       values ('scale', $1, $2, $3, $4::date, $5::date, $6, $7)`,
+      [label, cls, cert, on, until, location, owner.id],
+    );
+    await audit(owner.id, "Scale added", `${label}, class ${cls}, certificate ${cert}, valid until ${until}, ${location}`);
+  } else {
+    await query("insert into devices (kind, label, added_by) values ('xrf', $1, $2)", [label, owner.id]);
+    await audit(owner.id, "XRF machine added", label);
+  }
+  revalidatePath("/app", "layout");
+  redirect("/app/settings?saved=1");
+}
+
+export async function setDeviceActive(form: FormData) {
+  const owner = await requireUser(["owner"]);
+  const active = form.get("active") === "1";
+  const [row] = await query<{ label: string }>("update devices set active = $1 where id = $2 returning label", [active, Number(form.get("id"))]);
+  if (row) await audit(owner.id, active ? "Device switched on" : "Device switched off", row.label);
+  revalidatePath("/app", "layout");
+  redirect("/app/settings");
+}
+
+export async function recordXrfCheck(form: FormData) {
+  const owner = await requireUser(["owner"]);
+  const on = text(form, "check_on", 10), passed = form.get("result") === "pass";
+  if (!isDate(on) || on > todayIST()) fail("/app/settings", "Enter the date of the calibration check.");
+  const [row] = await query<{ label: string }>(
+    "update devices set last_check_on = $1::date, check_passed = $2 where id = $3 and kind = 'xrf' returning label",
+    [on, passed, Number(form.get("id"))],
+  );
+  if (row) await audit(owner.id, "XRF calibration check recorded", `${row.label}: ${passed ? "passed" : "failed"} on ${on}`);
+  revalidatePath("/app", "layout");
+  redirect("/app/settings?saved=1");
+}
+
+// ---------- custody ----------
+
+export async function addCustody(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["melting", "signed", "declined"]);
+  const type = text(form, "type", 12), bag = text(form, "bag_id", 40).toUpperCase(), note = text(form, "note", 200);
+  if (!ticket.estimate_at) fail(path, "Custody is recorded for items that go for melting.");
+  if (!(type in CUSTODY)) fail(path, "Choose what happened to the gold.");
+  if (type === "sealed" && bag.length < 3) fail(path, "Enter the number printed on the sealed bag.");
+  if (type !== "sealed" && note.length < 3) fail(path, "Say who has the gold now, or where it is.");
+  await tx(async (q) => {
+    await q("insert into custody_events (ticket_id, type, bag_id, note, user_id) values ($1,$2,$3,$4,$5)", [
+      ticket.id, type, type === "sealed" ? bag : null, note, user.id,
+    ]);
+    await logEvent(q, ticket.id, user.id, `Custody: ${CUSTODY[type as keyof typeof CUSTODY]}`, type === "sealed" ? `Bag ${bag}. ${note}`.trim() : note);
+  });
+  revalidatePath(path);
+  redirect(path);
 }

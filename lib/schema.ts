@@ -274,4 +274,47 @@ create trigger audit_frozen before update or delete on audit_log
 drop trigger if exists files_frozen on files;
 create trigger files_frozen before update or delete on files
   for each row execute function gd_append_only();
+
+-- ---------- scales, XRF machines, item photos, custody ----------
+
+alter table files drop constraint if exists files_kind_check;
+alter table files add constraint files_kind_check check (kind in ('id_image','customer_photo','item_photo'));
+
+create table if not exists devices (
+  id serial primary key,
+  kind text not null check (kind in ('scale','xrf')),
+  label text not null,
+  accuracy_class text check (accuracy_class in ('I','II')),
+  certificate_no text,
+  verified_on date,
+  valid_until date,
+  location text check (location in ('shop','portable')),
+  last_check_on date,
+  check_passed boolean,
+  active boolean not null default true,
+  added_by integer references users(id),
+  created_at timestamptz not null default now()
+);
+
+alter table ticket_items add column if not exists weigh_2 numeric(10,3);
+alter table ticket_items add column if not exists scale_id integer references devices(id);
+alter table ticket_items add column if not exists xrf_id integer references devices(id);
+alter table ticket_items add column if not exists readings jsonb;
+alter table ticket_items add column if not exists photo_file integer references files(id);
+
+-- Who held the gold and when, from sealing the bag to the melt and back. Rows are only ever added.
+create table if not exists custody_events (
+  id serial primary key,
+  ticket_id integer not null references tickets(id),
+  type text not null check (type in ('sealed','to_melter','melted','returned','stored')),
+  bag_id text,
+  note text not null default '',
+  user_id integer references users(id),
+  created_at timestamptz not null default now()
+);
+create index if not exists custody_ticket on custody_events (ticket_id, id);
+
+drop trigger if exists custody_frozen on custody_events;
+create trigger custody_frozen before update or delete on custody_events
+  for each row execute function gd_append_only();
 `;

@@ -2,6 +2,7 @@ import { removeItem } from "@/app/actions";
 import type { Item } from "@/lib/data";
 import { inr, inr2 } from "@/lib/format";
 import { describeRule, type ItemQuote } from "@/lib/pricing";
+import { readingStats } from "@/lib/rules";
 
 const TESTED: Record<Item["purity_source"], string> = { xrf: "XRF", hallmark: "hallmark", touchstone: "touchstone" };
 
@@ -20,8 +21,10 @@ function Remove({ ticketId, item }: { ticketId: number; item: Item }) {
  * rate and payout are never off-screen; wider screens get a table.
  */
 export function ItemsBlock({
-  items, quotes, total, totalLabel, removableOn, showStones = true, empty,
+  items, quotes, total, totalLabel, removableOn, showStones = true, empty, readingSpread,
 }: {
+  /** Readings further apart than this many percentage points are flagged. */
+  readingSpread: number;
   items: Item[];
   quotes: (ItemQuote | null)[];
   total: number | null;
@@ -33,6 +36,20 @@ export function ItemsBlock({
 }) {
   if (items.length === 0) return <p className="text-sm text-stone-500">{empty}</p>;
   const paidAs = (q: ItemQuote) => `${q.bandKarat}K band: ${describeRule(q.rule)}`;
+  /** How the item was weighed and tested: the checks that back up the figures in a dispute. */
+  const Proof = ({ it }: { it: Item }) => {
+    const r = it.readings ?? [];
+    const spread = r.length > 1 ? readingStats(r).spread : 0;
+    if (it.weigh_2 === null && !it.photo_file && r.length < 2) return null;
+    return (
+      <p className="mt-1 text-xs text-stone-500">
+        {it.weigh_2 !== null && <>Second weighing {it.weigh_2.toFixed(3)} g{it.scale_label ? ` on ${it.scale_label}` : ""}. </>}
+        {r.length > 1 && <>Readings {r.map((x) => x.toFixed(2)).join(", ")}%{it.xrf_label ? ` on ${it.xrf_label}` : ""}. </>}
+        {spread > readingSpread && <span className="font-semibold text-red-700">Readings are {spread.toFixed(2)} points apart: test again. </span>}
+        {it.photo_file && <a className="text-amber-800 underline" href={`/app/files/${it.photo_file}`} target="_blank">Photo</a>}
+      </p>
+    );
+  };
   return (
     <>
       <ul className="space-y-3 sm:hidden">
@@ -54,6 +71,7 @@ export function ItemsBlock({
                 </>}
               </dl>
               {q && <p className="mt-1 text-xs text-stone-500">{paidAs(q)}</p>}
+              <Proof it={it} />
             </li>
           );
         })}
@@ -80,7 +98,7 @@ export function ItemsBlock({
               const q = quotes[i];
               return (
                 <tr key={it.id} className="border-b border-stone-100">
-                  <td className="td">{it.description}<br /><span className="text-xs text-stone-500">tested by {TESTED[it.purity_source]}</span></td>
+                  <td className="td">{it.description}<br /><span className="text-xs text-stone-500">tested by {TESTED[it.purity_source]}</span><Proof it={it} /></td>
                   {showStones && <><td className="td num">{it.gross_weight.toFixed(2)}</td><td className="td num">{it.deduct_weight.toFixed(2)}</td></>}
                   <td className="td num font-semibold">{it.net_weight.toFixed(2)}</td>
                   <td className="td num">{it.purity.toFixed(2)}</td>

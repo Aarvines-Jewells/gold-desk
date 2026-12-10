@@ -153,3 +153,37 @@ export function paymentProblem(p: PayInput, remaining: number): string | null {
   if (!/^[A-Za-z0-9]{6,30}$/.test(p.utr)) return "Enter the bank reference (UTR) of the transfer: 6 to 30 letters and digits.";
   return null;
 }
+
+// ---------- weighing and testing ----------
+
+export const CUSTODY = {
+  sealed: "Sealed in a tamper-evident bag",
+  to_melter: "Handed to the melter",
+  melted: "Melted and received back",
+  stored: "Put in the safe",
+  returned: "Returned to the customer",
+} as const;
+export type CustodyType = keyof typeof CUSTODY;
+
+/** A scale may be used while it is switched on and its verification certificate is in date. */
+export const scaleUsable = (d: { active: boolean; valid_until: string | null }, today: string) =>
+  d.active && d.valid_until !== null && d.valid_until >= today;
+
+/** An XRF machine may be used while it is switched on and its last calibration check passed. */
+export const xrfUsable = (d: { active: boolean; check_passed: boolean | null }) => d.active && d.check_passed === true;
+
+/** The problem with two weighings of the same item, or null when they agree. */
+export function weighProblem(first: number, second: number, spread: number): string | null {
+  if (!(second > 0)) return "Weigh the item a second time and enter that weight too.";
+  const gap = Math.abs(first - second);
+  // A hair of tolerance so 0.02 against a 0.02 limit is not refused by floating-point error.
+  return gap > spread + 1e-9
+    ? `The two weighings differ by ${gap.toFixed(3)} g, more than the ${spread} g allowed. Weigh the item again.`
+    : null;
+}
+
+/** The purity to pay on (the average of the readings) and how far apart the readings are. */
+export function readingStats(readings: number[]): { mean: number; spread: number } {
+  const mean = Math.round((readings.reduce((s, r) => s + r, 0) / readings.length) * 100) / 100;
+  return { mean, spread: Math.round((Math.max(...readings) - Math.min(...readings)) * 100) / 100 };
+}

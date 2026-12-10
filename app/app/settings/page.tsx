@@ -1,17 +1,21 @@
 import { createUser, saveBrand, setUserActive } from "@/app/actions";
+import { addDevice, recordXrfCheck, setDeviceActive } from "@/app/compliance";
 import { Notice } from "@/components/Notice";
 import { ROLES, requireUser } from "@/lib/auth";
-import { getBrand } from "@/lib/data";
+import { getBrand, listDevices } from "@/lib/data";
+import { scaleUsable, todayIST, xrfUsable } from "@/lib/rules";
 import { query } from "@/lib/db";
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
   const me = await requireUser(["owner"]);
-  const [{ error, saved }, brand, users] = await Promise.all([
+  const today = todayIST();
+  const [{ error, saved }, brand, users, devices] = await Promise.all([
     searchParams,
     getBrand(),
     query<{ id: number; name: string; email: string; role: string; active: boolean }>(
       "select id, name, email, role, active from users order by id",
     ),
+    listDevices(),
   ]);
   return (
     <>
@@ -43,12 +47,86 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             <p className="mt-1 text-xs text-stone-500">A bigger fall from estimate to melt result needs the owner or a manager before the customer signs.</p>
           </div>
           <div>
+            <label className="label" htmlFor="weighSpread">Two weighings may differ by (g)</label>
+            <input className="input" id="weighSpread" name="weighSpread" type="number" min="0" max="5" step="0.001" defaultValue={brand.weighSpread} required />
+            <p className="mt-1 text-xs text-stone-500">A bigger gap is refused and the item must be weighed again.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="readingSpread">Purity readings flagged when apart by (points)</label>
+            <input className="input" id="readingSpread" name="readingSpread" type="number" min="0" max="100" step="0.1" defaultValue={brand.readingSpread} required />
+            <p className="mt-1 text-xs text-stone-500">Readings on one item further apart than this are marked for a re-test.</p>
+          </div>
+          <div>
             <label className="label" htmlFor="pmlaCash">Cash reporting threshold per customer (Rs)</label>
             <input className="input" id="pmlaCash" name="pmlaCash" type="number" min="0" step="1" defaultValue={brand.pmlaCash} required />
             <p className="mt-1 text-xs text-stone-500">A warning is raised when total cash to one customer reaches this.</p>
           </div>
           <div className="sm:col-span-2"><button className="btn">Save</button></div>
         </form>
+      </section>
+      <section className="card mb-4" id="devices">
+        <h2 className="mb-1 font-semibold">Scales and XRF machines</h2>
+        <p className="mb-3 text-sm text-stone-600">
+          Once a scale is registered here, every item must be weighed on a scale whose verification certificate is in date. An XRF machine can be used once a calibration check that passed is recorded.
+        </p>
+        {devices.length > 0 && (
+          <ul className="mb-4 space-y-2 text-sm">
+            {devices.map((d) => {
+              const ok = d.kind === "scale" ? scaleUsable(d, today) : xrfUsable(d);
+              return (
+                <li key={d.id} className={`rounded-lg border border-stone-200 p-3 ${d.active ? "" : "text-stone-500"}`}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p>
+                      <span className="font-semibold">{d.label}</span> · {d.kind === "scale" ? `scale, class ${d.accuracy_class}, ${d.location}` : "XRF machine"}{" "}
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${ok ? "bg-green-100 text-green-900" : "bg-red-100 text-red-900"}`}>
+                        {!d.active ? "switched off" : ok ? "in use" : d.kind === "scale" ? "certificate lapsed" : "needs a passed check"}
+                      </span>
+                    </p>
+                    <form action={setDeviceActive}>
+                      <input type="hidden" name="id" value={d.id} />
+                      <input type="hidden" name="active" value={d.active ? "0" : "1"} />
+                      <button className="text-sm text-amber-800 underline">{d.active ? "Switch off" : "Switch on"}</button>
+                    </form>
+                  </div>
+                  {d.kind === "scale" ? (
+                    <p className="text-stone-600">Certificate {d.certificate_no} · verified {d.verified_on} · valid until {d.valid_until}</p>
+                  ) : (
+                    <>
+                      <p className="text-stone-600">{d.last_check_on ? `Last calibration check ${d.last_check_on}: ${d.check_passed ? "passed" : "failed"}` : "No calibration check recorded"}</p>
+                      {d.active && (
+                        <form action={recordXrfCheck} className="mt-2 flex flex-wrap items-end gap-2">
+                          <input type="hidden" name="id" value={d.id} />
+                          <div><label className="label" htmlFor={`co${d.id}`}>Check done on</label><input className="input" id={`co${d.id}`} name="check_on" type="date" defaultValue={today} max={today} required /></div>
+                          <div><label className="label" htmlFor={`cr${d.id}`}>Result</label><select className="input" id={`cr${d.id}`} name="result"><option value="pass">Passed</option><option value="fail">Failed</option></select></div>
+                          <button className="btn-ghost">Record check</button>
+                        </form>
+                      )}
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="grid gap-4 lg:grid-cols-2">
+          <form action={addDevice} className="grid gap-3 rounded-lg border border-stone-200 p-3 sm:grid-cols-2">
+            <input type="hidden" name="kind" value="scale" />
+            <h3 className="font-semibold sm:col-span-2">Add a scale</h3>
+            <div><label className="label" htmlFor="s_label">Name</label><input className="input" id="s_label" name="label" required maxLength={60} placeholder="Counter scale 1" /></div>
+            <div><label className="label" htmlFor="s_class">Accuracy class</label><select className="input" id="s_class" name="accuracy_class" defaultValue="II"><option value="I">Class I</option><option value="II">Class II</option></select></div>
+            <div><label className="label" htmlFor="s_cert">Certificate number</label><input className="input" id="s_cert" name="certificate_no" required maxLength={60} /></div>
+            <div><label className="label" htmlFor="s_loc">Used</label><select className="input" id="s_loc" name="location" defaultValue="shop"><option value="shop">At the shop</option><option value="portable">Portable, for doorstep visits</option></select></div>
+            <div><label className="label" htmlFor="s_on">Verified on</label><input className="input" id="s_on" name="verified_on" type="date" required /></div>
+            <div><label className="label" htmlFor="s_until">Valid until</label><input className="input" id="s_until" name="valid_until" type="date" required /></div>
+            <div className="sm:col-span-2"><button className="btn-ghost">Add scale</button></div>
+          </form>
+          <form action={addDevice} className="grid content-start gap-3 rounded-lg border border-stone-200 p-3">
+            <input type="hidden" name="kind" value="xrf" />
+            <h3 className="font-semibold">Add an XRF machine</h3>
+            <div><label className="label" htmlFor="x_label">Name</label><input className="input" id="x_label" name="label" required maxLength={60} placeholder="XRF counter" /></div>
+            <div><button className="btn-ghost">Add XRF machine</button></div>
+          </form>
+        </div>
       </section>
       <section className="card">
         <h2 className="mb-3 font-semibold">Staff</h2>

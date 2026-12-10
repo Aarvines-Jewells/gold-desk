@@ -1,6 +1,6 @@
 import "server-only";
 import { query, type Query } from "./db";
-import { phoneKey, type IdType, type PayMode } from "./rules";
+import { phoneKey, type CustodyType, type IdType, type PayMode } from "./rules";
 import type { ItemQuote, RateConfig } from "./pricing";
 import type { User } from "./auth";
 
@@ -34,6 +34,10 @@ export type Brand = {
   pmlaCash: number;
   /** A fall in pure gold from estimate to melt above this percentage needs approval. */
   varianceLimit: number;
+  /** Most two weighings of one item may differ, in grams. */
+  weighSpread: number;
+  /** XRF readings on one item further apart than this, in percentage points, are flagged. */
+  readingSpread: number;
 };
 export const DEFAULT_BRAND: Brand = {
   brandName: "Gold Desk",
@@ -46,6 +50,8 @@ export const DEFAULT_BRAND: Brand = {
   panGate: 200000,
   pmlaCash: 1000000,
   varianceLimit: 5,
+  weighSpread: 0.02,
+  readingSpread: 1,
 };
 
 export async function getBrand(): Promise<Brand> {
@@ -97,6 +103,12 @@ export type Item = {
   payout: number | null;
   /** "quote": weighed and tested at the counter. "melt": a bar that came out of the melt. */
   stage: "quote" | "melt";
+  weigh_2: number | null;
+  /** Every purity reading taken; `purity` is their average. */
+  readings: number[] | null;
+  photo_file: number | null;
+  scale_label: string | null;
+  xrf_label: string | null;
 };
 
 const TICKET_COLS = `t.*, u.name as created_by_name,
@@ -138,7 +150,10 @@ export async function getItems(ticketId: number): Promise<Item[]> {
     `select id, ticket_id, description, gross_weight::float8 as gross_weight,
             deduct_weight::float8 as deduct_weight,
             (gross_weight - deduct_weight)::float8 as net_weight,
-            purity::float8 as purity, purity_source, calc, payout, stage
+            purity::float8 as purity, purity_source, calc, payout, stage,
+            weigh_2::float8 as weigh_2, readings, photo_file,
+            (select label from devices d where d.id = scale_id) as scale_label,
+            (select label from devices d where d.id = xrf_id) as xrf_label
        from ticket_items where ticket_id = $1 order by id`,
     [ticketId],
   );
@@ -336,5 +351,34 @@ export async function purchaseRegister(from: string, to: string): Promise<Regist
         and (t.signed_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date
       order by t.signed_at`,
     [from, to],
+  );
+}
+
+// ---------- scales and XRF machines ----------
+
+export type Device = {
+  id: number; kind: "scale" | "xrf"; label: string; accuracy_class: "I" | "II" | null; certificate_no: string | null;
+  verified_on: string | null; valid_until: string | null; location: "shop" | "portable" | null;
+  last_check_on: string | null; check_passed: boolean | null; active: boolean;
+};
+
+export async function listDevices(): Promise<Device[]> {
+  return query<Device>(
+    `select id, kind, label, accuracy_class, certificate_no, to_char(verified_on, 'YYYY-MM-DD') as verified_on,
+            to_char(valid_until, 'YYYY-MM-DD') as valid_until, location, to_char(last_check_on, 'YYYY-MM-DD') as last_check_on,
+            check_passed, active
+       from devices order by kind, active desc, id`,
+  );
+}
+
+// ---------- custody ----------
+
+export type Custody = { id: number; type: CustodyType; bag_id: string | null; note: string; user_name: string | null; created_at: Date };
+
+export async function getCustody(ticketId: number): Promise<Custody[]> {
+  return query<Custody>(
+    `select c.id, c.type, c.bag_id, c.note, c.created_at, u.name as user_name
+       from custody_events c left join users u on u.id = c.user_id where c.ticket_id = $1 order by c.id`,
+    [ticketId],
   );
 }

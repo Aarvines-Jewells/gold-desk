@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Notice } from "@/components/Notice";
 import { CAN_WRITE_TICKETS, requireUser } from "@/lib/auth";
-import { getBrand, latestSnapshot, listTickets, type Ticket } from "@/lib/data";
+import { getBrand, latestSnapshot, listDevices, listTickets, type Ticket } from "@/lib/data";
 import { inr, when } from "@/lib/format";
 
 const badge: Record<Ticket["status"], string> = {
@@ -29,7 +29,8 @@ const Status = ({ t }: { t: Ticket }) => {
 export default async function TicketsPage({ searchParams }: { searchParams: Promise<{ error?: string; q?: string }> }) {
   const user = await requireUser();
   const { error, q = "" } = await searchParams;
-  const [tickets, snap, brand] = await Promise.all([listTickets(user, q), latestSnapshot(), getBrand()]);
+  const [tickets, snap, brand, devices] = await Promise.all([listTickets(user, q), latestSnapshot(), getBrand(), listDevices()]);
+  const scales = devices.filter((d) => d.kind === "scale" && d.active);
   const none = q ? `No tickets match "${q}".` : "No tickets yet.";
   return (
     <>
@@ -44,6 +45,12 @@ export default async function TicketsPage({ searchParams }: { searchParams: Prom
         <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The business address or phone is blank. Purchase vouchers cannot be issued until they are filled in.{" "}
           <Link className="font-semibold underline" href="/app/settings">Add them in Settings</Link>.
+        </p>
+      )}
+      {user.role === "owner" && scales.length === 0 && (
+        <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          No verified scale is registered, so tickets do not record which scale was used.{" "}
+          <Link className="font-semibold underline" href="/app/settings#devices">Add your scale in Settings</Link>.
         </p>
       )}
       <div className="mb-4 flex items-center justify-between">

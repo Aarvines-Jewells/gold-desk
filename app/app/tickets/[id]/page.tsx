@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { acceptEstimate, addItem, approveVariance, declineTicket, reviewFlags, saveFlags, signTicket, updateCustomer } from "@/app/actions";
+import { acceptEstimate, approveVariance, declineTicket, reviewFlags, saveFlags, signTicket, updateCustomer } from "@/app/actions";
 import { CustomerFields } from "@/components/CustomerFields";
+import { CustodyCard } from "@/components/CustodyCard";
+import { ItemForm } from "@/components/ItemForm";
 import { ItemsBlock } from "@/components/ItemsBlock";
 import { KycCard } from "@/components/KycCard";
 import { PayoutCard } from "@/components/PayoutCard";
@@ -11,14 +13,14 @@ import { SignaturePad } from "@/components/SignaturePad";
 import { SubmitButton } from "@/components/SubmitButton";
 import { CAN_PAY, CAN_WRITE_TICKETS, SENIOR, requireUser } from "@/lib/auth";
 import {
-  cashPaid, earlierKyc, getBrand, getEvents, getItems, getKyc, getPayments, getTicket, holdNames, latestSnapshot,
-  otherTicketsForPhone, snapshotById, type Item,
+  cashPaid, earlierKyc, getBrand, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames, latestSnapshot,
+  listDevices, otherTicketsForPhone, snapshotById, type Item,
 } from "@/lib/data";
 import { query } from "@/lib/db";
 import { inr, inr2, when } from "@/lib/format";
 import { averagePurity, changePercent, stageTotals } from "@/lib/melt";
 import { quoteItem, type ItemQuote, type RateConfig } from "@/lib/pricing";
-import { FLAGS, fineDropPercent, kycMissing, sameName, signBlockers, type Flag } from "@/lib/rules";
+import { FLAGS, fineDropPercent, kycMissing, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
 
 const STATUS_TEXT = {
   draft: "draft",
@@ -42,7 +44,7 @@ export default async function TicketPage({
   const canWrite = CAN_WRITE_TICKETS.includes(user.role);
   const melted = ticket.estimate_at !== null;
   const senior = SENIOR.includes(user.role);
-  const [items, snap, brand, events, samePhone, kyc, payments, held] = await Promise.all([
+  const [items, snap, brand, events, samePhone, kyc, payments, held, devices, custody] = await Promise.all([
     getItems(ticket.id),
     // A draft follows today's rates. Everything later uses the rates the customer agreed to.
     status === "draft" ? latestSnapshot() : ticket.snapshot_id ? snapshotById(ticket.snapshot_id) : null,
@@ -52,7 +54,15 @@ export default async function TicketPage({
     getKyc(ticket.id),
     status === "signed" ? getPayments(ticket.id) : [],
     holdNames(),
+    listDevices(),
+    ticket.estimate_at !== null ? getCustody(ticket.id) : [],
   ]);
+  const today = todayIST();
+  const activeScales = devices.filter((d) => d.kind === "scale" && d.active);
+  const usableScales = activeScales.filter((d) => scaleUsable(d, today));
+  const usableXrfs = devices.filter((d) => d.kind === "xrf" && xrfUsable(d));
+  // Once any scale is registered, weighing needs one whose certificate is in date.
+  const scaleLapsed = activeScales.length > 0 && usableScales.length === 0;
   const earlier = !kyc && (status === "draft" || status === "signed") ? await earlierKyc(ticket) : null;
   const kycDone = kycMissing(kyc).length === 0;
   const cash = status === "signed" ? await cashPaid(query, ticket.phone, kyc?.id_number ?? null) : { today: 0, total: 0 };
@@ -173,6 +183,7 @@ export default async function TicketPage({
           ) : null}
         </div>
         <ItemsBlock
+            readingSpread={brand.readingSpread}
           items={quoteItems} quotes={quoteQuotes}
           total={quoteItems.length > 0 && snap ? quoteTotal : null}
           totalLabel={melted ? "Estimate accepted by the customer" : "Total payout to customer"}
@@ -184,10 +195,13 @@ export default async function TicketPage({
         )}
       </section>
 
+      {melted && <CustodyCard ticketId={ticket.id} events={custody} canAdd={canWrite && status !== "void"} />}
+
       {melted && (
         <section className="card mb-4">
           <h2 className="mb-3 font-semibold">After melting</h2>
           <ItemsBlock
+            readingSpread={brand.readingSpread}
             items={meltItems} quotes={meltQuotes}
             total={meltItems.length > 0 ? meltTotal : null}
             totalLabel="Final payout to customer"
@@ -267,37 +281,15 @@ export default async function TicketPage({
       {canWrite && (status === "draft" || status === "melting") && (
         <section className="card mb-4">
           <h2 className="mb-3 font-semibold">{status === "melting" ? "Record a melt result" : "Add an item"}</h2>
-          <form action={addItem} className="grid grid-cols-2 gap-3 sm:grid-cols-6">
-            <input type="hidden" name="ticket_id" value={ticket.id} />
-            <div className="col-span-2">
-              <label className="label" htmlFor="description">Description</label>
-              <input className="input" id="description" name="description" required minLength={2} maxLength={80}
-                placeholder={status === "melting" ? "Melted bar" : "Chain, bangle, ring"} defaultValue={status === "melting" ? "Melted bar" : ""} />
-            </div>
-            <div>
-              <label className="label" htmlFor="gross_weight">{status === "melting" ? "Weight after melt (g)" : "Gross weight (g)"}</label>
-              <input className="input" id="gross_weight" name="gross_weight" type="number" step="0.001" min="0.001" max="5000" inputMode="decimal" required />
-            </div>
-            {status === "draft" && (
-              <div>
-                <label className="label" htmlFor="deduct_weight">Stones etc. (g)</label>
-                <input className="input" id="deduct_weight" name="deduct_weight" type="number" step="0.001" min="0" max="5000" inputMode="decimal" defaultValue="0" required />
-              </div>
-            )}
-            <div>
-              <label className="label" htmlFor="purity">Purity (%)</label>
-              <input className="input" id="purity" name="purity" type="number" step="0.01" min="0.01" max="100" inputMode="decimal" required />
-            </div>
-            <div>
-              <label className="label" htmlFor="purity_source">Tested by</label>
-              <select className="input" id="purity_source" name="purity_source" defaultValue="xrf">
-                <option value="xrf">XRF</option><option value="hallmark">Hallmark</option><option value="touchstone">Touchstone</option>
-              </select>
-            </div>
-            <div className="col-span-2 sm:col-span-6">
-              <SubmitButton pendingText="Adding…">{status === "melting" ? "Add melt result" : "Add item"}</SubmitButton>
-            </div>
-          </form>
+          {scaleLapsed ? (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+              No scale with a verification certificate in date is registered, so nothing can be weighed. {user.role === "owner" ? "Renew or add a scale in Settings." : "Tell the owner."}
+            </p>
+          ) : status === "melting" && !custody.some((c) => c.type === "sealed") ? (
+            <p className="text-sm text-stone-600">Record the sealed bag number under Custody above first.</p>
+          ) : (
+            <ItemForm key={items.length} ticketId={ticket.id} melt={status === "melting"} scales={usableScales} xrfs={usableXrfs} />
+          )}
         </section>
       )}
 

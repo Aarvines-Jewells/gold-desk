@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ageOn, fineDropPercent, isIfsc, isPan, isUpi, kycMissing, kycProblem, looksLikeAadhaar, mask, mobile,
-  paymentProblem, sameName, signBlockers, todayIST, type KycInput, type PayInput,
+  paymentProblem, readingStats, sameName, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type KycInput, type PayInput,
 } from "./rules.ts";
 
 test("PAN, IFSC and UPI formats", () => {
@@ -109,4 +109,23 @@ test("payment form checks", () => {
   assert.equal(paymentProblem({ ...pay, mode: "cash", amount: 5000, utr: "" }, 79316), null);
   assert.match(paymentProblem({ ...pay, mode: "upi" }, 79316)!, /UPI ID/);
   assert.equal(paymentProblem({ ...pay, mode: "upi", upi_id: "guneet@okhdfcbank" }, 79316), null);
+});
+
+test("two weighings must agree", () => {
+  assert.equal(weighProblem(10, 10.02, 0.02), null);
+  assert.match(weighProblem(10, 10.05, 0.02)!, /differ by 0\.050 g/);
+  assert.match(weighProblem(10, 0, 0.02)!, /second time/);
+});
+
+test("purity is the average of the readings", () => {
+  assert.deepEqual(readingStats([72]), { mean: 72, spread: 0 });
+  assert.deepEqual(readingStats([72.4, 71.6, 72.3]), { mean: 72.1, spread: 0.8 });
+});
+
+test("a lapsed scale or a failed XRF check cannot be used", () => {
+  assert.ok(scaleUsable({ active: true, valid_until: "2026-12-10" }, "2026-12-10"));
+  assert.ok(!scaleUsable({ active: true, valid_until: "2026-12-09" }, "2026-12-10"));
+  assert.ok(!scaleUsable({ active: false, valid_until: "2027-01-01" }, "2026-12-10"));
+  assert.ok(xrfUsable({ active: true, check_passed: true }));
+  assert.ok(!xrfUsable({ active: true, check_passed: null }));
 });

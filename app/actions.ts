@@ -1,16 +1,16 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
-import { DEFAULT_BRAND, getBrand, getItems, getKyc, holdMatch, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { DEFAULT_BRAND, getBrand, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
 import { stageTotals } from "@/lib/melt";
 import { quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
-import { FLAGS, fineDropPercent, mobile, signBlockers } from "@/lib/rules";
+import { FLAGS, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable } from "@/lib/rules";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 // ---------- login ----------
@@ -97,6 +97,8 @@ export async function saveBrand(form: FormData) {
   if (!(n("panGate") >= 0 && n("panGate") <= 10000000)) fail("/app/settings", "Enter a valid PAN threshold.");
   if (!(n("pmlaCash") >= 0)) fail("/app/settings", "Enter a valid cash reporting threshold.");
   if (!(n("varianceLimit") >= 0 && n("varianceLimit") <= 100)) fail("/app/settings", "The melt loss limit is a percentage between 0 and 100.");
+  if (!(n("weighSpread") >= 0 && n("weighSpread") <= 5)) fail("/app/settings", "The weighing difference allowed is in grams, between 0 and 5.");
+  if (!(n("readingSpread") >= 0 && n("readingSpread") <= 100)) fail("/app/settings", "The reading difference is in percentage points, between 0 and 100.");
   const value: Brand = {
     brandName: s("brandName", 60),
     legalName: s("legalName", 80) || DEFAULT_BRAND.legalName,
@@ -107,6 +109,8 @@ export async function saveBrand(form: FormData) {
     panGate: Math.round(n("panGate")),
     pmlaCash: Math.round(n("pmlaCash")),
     varianceLimit: Math.round(n("varianceLimit") * 100) / 100,
+    weighSpread: Math.round(n("weighSpread") * 1000) / 1000,
+    readingSpread: Math.round(n("readingSpread") * 100) / 100,
   };
   const before = await getBrand();
   const changed = (Object.keys(value) as (keyof Brand)[])
@@ -246,29 +250,82 @@ export async function voidTicket(form: FormData) {
 
 const MAX_WEIGHT = 5000;
 
-export async function addItem(form: FormData) {
+export type ItemFormState = { error: string; values: Record<string, string> } | null;
+
+const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id"];
+
+export async function addItem(_prev: ItemFormState, form: FormData): Promise<ItemFormState> {
   const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const back = (error: string): ItemFormState => {
+    const values: Record<string, string> = {};
+    for (const k of ITEM_KEYS) values[k] = String(form.get(k) ?? "").slice(0, 100);
+    return { error, values };
+  };
   const melt = ticket.status === "melting";
   const description = String(form.get("description") ?? "").trim();
   const gross = Number(form.get("gross_weight"));
+  const second = Number(form.get("weigh_2"));
   const deduct = melt ? 0 : Number(form.get("deduct_weight") || 0);
-  const purity = Number(form.get("purity"));
   const source = String(form.get("purity_source") ?? "");
-  if (description.length < 2 || description.length > 80) fail(path, "Describe the item in 2 to 80 characters.");
-  if (!(gross > 0)) fail(path, "Enter the weight in grams.");
-  if (gross > MAX_WEIGHT) fail(path, `Weight is too large. The most one item can weigh is ${MAX_WEIGHT.toLocaleString("en-IN")} g.`);
-  if (!(deduct >= 0)) fail(path, "Stone weight cannot be negative.");
-  if (deduct >= gross) fail(path, "Stone weight must be less than gross weight.");
-  if (!(purity > 0 && purity <= 100)) fail(path, "Purity must be between 0.01 and 100 percent.");
-  if (!["xrf", "hallmark", "touchstone"].includes(source)) fail(path, "Choose how the purity was tested.");
+  const readings = ["purity", "purity_2", "purity_3"].map((k) => String(form.get(k) ?? "").trim()).filter(Boolean).map(Number);
+  if (description.length < 2 || description.length > 80) return back("Describe the item in 2 to 80 characters.");
+  if (!(gross > 0)) return back("Enter the weight in grams.");
+  if (gross > MAX_WEIGHT) return back(`Weight is too large. The most one item can weigh is ${MAX_WEIGHT.toLocaleString("en-IN")} g.`);
+  if (!(deduct >= 0)) return back("Stone weight cannot be negative.");
+  if (deduct >= gross) return back("Stone weight must be less than gross weight.");
+  if (readings.length === 0 || readings.some((r) => !(r > 0 && r <= 100))) return back("Each purity reading must be between 0.01 and 100 percent.");
+  if (!["xrf", "hallmark", "touchstone"].includes(source)) return back("Choose how the purity was tested.");
+
+  const [brand, devices, custody] = await Promise.all([getBrand(), listDevices(), melt ? getCustody(ticket.id) : []]);
+  if (melt && !custody.some((c) => c.type === "sealed"))
+    return back("Record the sealed bag number under Custody before entering a melt result.");
+  const weighing = weighProblem(gross, second, brand.weighSpread);
+  if (weighing) return back(weighing);
+
+  // Scales and XRF machines are enforced as soon as the owner has registered any.
+  const today = todayIST();
+  const scales = devices.filter((d) => d.kind === "scale" && d.active), xrfs = devices.filter((d) => d.kind === "xrf" && d.active);
+  let scaleId: number | null = null, xrfId: number | null = null;
+  if (scales.length > 0) {
+    const scale = scales.find((d) => d.id === Number(form.get("scale_id")));
+    if (!scale) return back("Choose the scale the item was weighed on.");
+    if (!scaleUsable(scale, today)) return back(`The verification certificate of ${scale.label} has lapsed. Use a scale that is in date, or ask the owner to renew it.`);
+    scaleId = scale.id;
+  }
+  if (source === "xrf" && xrfs.length > 0) {
+    const xrf = xrfs.find((d) => d.id === Number(form.get("xrf_id")));
+    if (!xrf) {
+      return back(xrfs.some((d) => xrfUsable(d))
+        ? "Choose the XRF machine that took the readings."
+        : "No XRF machine has a passed calibration check on record. Ask the owner to record one in Settings, or choose the test method that was really used.");
+    }
+    if (!xrfUsable(xrf)) return back(`${xrf.label} has no passed calibration check on record. Ask the owner to record one in Settings.`);
+    xrfId = xrf.id;
+  }
+
+  const photo = String(form.get("item_photo") ?? "");
+  const prefix = "data:image/jpeg;base64,";
+  if (!photo) return back(melt ? "Take a photo of the melted bar on the scale." : "Take a photo of the item on the scale.");
+  if (!photo.startsWith(prefix) || photo.length > 900_000) return back("The photo could not be read. Take it again.");
+  const b64 = photo.slice(prefix.length), bytes = Buffer.from(b64, "base64");
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return back("The photo could not be read. Take it again.");
+
+  const { mean: purity, spread } = readingStats(readings);
   const d = { description, gross_weight: gross, deduct_weight: deduct, purity };
   await tx(async (q) => {
-    await q(
-      `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source, stage)
-       values ($1,$2,$3,$4,$5,$6,$7)`,
-      [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote"],
+    const [{ id: fileId }] = await q<{ id: number }>(
+      `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
+       values ($1, 'item_photo', 'image/jpeg', decode($2, 'base64'), $3, $4, (now() + interval '8 years')::date, $5) returning id`,
+      [ticket.id, b64, bytes.length, createHash("sha256").update(bytes).digest("hex"), user.id],
     );
-    await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added", `${itemLine(d)}, tested by ${source}`);
+    await q(
+      `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source, stage,
+                                 weigh_2, scale_id, xrf_id, readings, photo_file)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12)`,
+      [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote", second, scaleId, xrfId, JSON.stringify(readings), fileId],
+    );
+    await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added",
+      `${itemLine(d)}, tested by ${source}${readings.length > 1 ? ` (${readings.length} readings, ${spread.toFixed(2)} points apart)` : ""}, second weighing ${second.toFixed(3)} g`);
     // A changed melt result has to be looked at again.
     if (melt) await q("update tickets set variance_approved_by = null, variance_note = null where id = $1", [ticket.id]);
   });
