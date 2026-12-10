@@ -222,7 +222,9 @@ export function RatesEditor({ initial }: { initial: RateConfig }) {
       </section>
 
       {(problem || serverError) && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{serverError ?? problem}</p>}
-      <button className="btn" disabled={pending || !!problem}>{pending ? "Publishing" : "Publish rates"}</button>
+      <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 -mx-3 border-t border-stone-200 bg-white/95 px-3 py-2 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 md:bottom-0">
+        <button className="btn" disabled={pending || !!problem}>{pending ? "Publishing" : "Publish rates"}</button>
+      </div>
       <p className="text-xs text-stone-500">Publishing updates the public board and all open quotes at once. Signed tickets keep the rates they were signed on.</p>
     </form>
   );

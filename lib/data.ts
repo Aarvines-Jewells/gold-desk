@@ -256,12 +256,13 @@ export async function getKyc(ticketId: number): Promise<Kyc | null> {
   return row ?? null;
 }
 
-/** The newest checked KYC from another ticket with the same phone, to save retyping for a returning customer. */
+/** The newest complete KYC from another ticket with the same phone: a returning customer's saved record. */
 export async function earlierKyc(ticket: Ticket): Promise<(Kyc & { number: string }) | null> {
   const [row] = await query<Kyc & { number: string }>(
     `select ${KYC_COLS}, t.number from ticket_kyc k join tickets t on t.id = k.ticket_id
        left join users v on v.id = k.verified_by
-      where right(regexp_replace(t.phone, '[^0-9]', '', 'g'), 10) = $1 and t.id <> $2 and k.verified_by is not null
+      where right(regexp_replace(t.phone, '[^0-9]', '', 'g'), 10) = $1 and t.id <> $2 and t.status <> 'void'
+        and k.verified_by is not null and k.id_file is not null and k.photo_file is not null
       order by k.updated_at desc limit 1`,
     [phoneKey(ticket.phone), ticket.id],
   );

@@ -1,7 +1,9 @@
 import type { Kyc, Ticket } from "@/lib/data";
 import { when } from "@/lib/format";
 import { ID_TYPES, kycMissing, mask } from "@/lib/rules";
+import { reuseKyc } from "@/app/compliance";
 import { KycForm } from "./KycForm";
+import { SubmitButton } from "./SubmitButton";
 
 /** The customer's identity record on a ticket: what is on file, what is missing, and the form to fill it in. */
 export function KycCard({
@@ -11,7 +13,7 @@ export function KycCard({
   const complete = missing.length === 0;
   // After the customer has signed, a complete record is left as it was.
   const editable = canWrite && (ticket.status === "draft" || ((ticket.status === "melting" || ticket.status === "signed") && !complete));
-  // Details from an earlier visit save typing. Consents, photos and the Aadhaar digits are asked for afresh each time.
+  // A returning customer's saved record can be reused as it is; the form is only for details that changed.
   const source = kyc ?? earlier;
   const initial: Record<string, string> = source
     ? {
@@ -53,12 +55,34 @@ export function KycCard({
           </div>
         </dl>
       )}
-      {editable && !kyc && earlier && (
-        <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          Details copied from {earlier.number}, the last visit on this phone number. Check them against the ID and take fresh photos.
-        </p>
-      )}
-      {editable && (complete ? <details><summary className="cursor-pointer text-sm font-medium text-amber-800">Change KYC details</summary><div className="mt-3">{form}</div></details> : form)}
+      {editable && !kyc && earlier ? (
+        <>
+          <div className="mb-3 rounded-xl border border-green-300 bg-green-50 p-3" id="saved-kyc">
+            <p className="font-semibold text-green-900">Returning customer: KYC is already saved</p>
+            <p className="mb-2 text-sm text-green-900">From {earlier.number}, the last visit on this phone number. Nothing needs to be typed or photographed again.</p>
+            <dl className="mb-3 grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
+              <div><dt className="inline text-stone-600">Name on ID: </dt><dd className="inline font-medium">{earlier.legal_name}</dd></div>
+              <div><dt className="inline text-stone-600">Date of birth: </dt><dd className="inline">{earlier.dob.split("-").reverse().join("-")}</dd></div>
+              <div className="sm:col-span-2"><dt className="inline text-stone-600">Address: </dt><dd className="inline">{earlier.address}</dd></div>
+              <div><dt className="inline text-stone-600">{ID_TYPES[earlier.id_type]}: </dt><dd className="inline tabular-nums">{mask(earlier.id_number)}</dd></div>
+              <div><dt className="inline text-stone-600">Photos: </dt><dd className="inline">ID and customer on file</dd></div>
+            </dl>
+            <form action={reuseKyc} className="space-y-3">
+              <input type="hidden" name="ticket_id" value={ticket.id} />
+              <a className="btn-ghost w-full sm:w-auto" href={`/app/files/${earlier.photo_file}?for=${ticket.id}`} target="_blank">View the saved customer photo</a>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" name="same_person" required className="mt-1 size-4 shrink-0" />
+                <span>Staff: this is the same person as the saved photo, their details have not changed, and they agree to the saved record being used for this sale.</span>
+              </label>
+              <SubmitButton className="btn w-full sm:w-auto" pendingText="Saving…">Use the saved KYC</SubmitButton>
+            </form>
+          </div>
+          <details>
+            <summary className="cursor-pointer py-2 text-sm font-medium text-amber-800">Details changed or a different person? Enter KYC again</summary>
+            <div className="mt-3">{form}</div>
+          </details>
+        </>
+      ) : editable && (complete ? <details><summary className="cursor-pointer py-2 text-sm font-medium text-amber-800">Change KYC details</summary><div className="mt-3">{form}</div></details> : form)}
       {!editable && !kyc && <p className="text-sm text-stone-500">No KYC was recorded on this ticket.</p>}
     </section>
   );

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { CAN_PAY, SENIOR, requireUser } from "@/lib/auth";
-import { cashPaid, getBrand, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
+import { cashPaid, earlierKyc, getBrand, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
 import { hasOpenDispute } from "@/lib/books-data";
 import { query, tx } from "@/lib/db";
 import { CUSTODY, ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
@@ -98,6 +98,37 @@ export async function saveKyc(_prev: FormState, form: FormData): Promise<FormSta
     const complete = seen && idFile && photoFile;
     await logEvent(q, ticket.id, user.id, complete ? "KYC completed" : "KYC details saved",
       `${k.legal_name}, ${ID_TYPES[k.id_type as keyof typeof ID_TYPES]} ending ${k.id_number.slice(-4)}${complete ? ", original ID seen" : ""}`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+/**
+ * A returning customer: the complete KYC from their last visit is put on this ticket, photos included,
+ * once staff confirm it is the same person. Nothing is typed or photographed again.
+ */
+export async function reuseKyc(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting", "signed"]);
+  if (await getKyc(ticket.id)) fail(`${path}#kyc`, "This ticket already has KYC details. Change them in the form below.");
+  const saved = await earlierKyc(ticket);
+  if (!saved) fail(`${path}#kyc`, "No saved KYC was found for this phone number. Fill in the form.");
+  if (form.get("same_person") !== "on") fail(`${path}#kyc`, "Tick the box to confirm this is the same customer as the saved record.");
+
+  const held = await holdMatch({ phone: ticket.phone, idNumber: saved!.id_number });
+  if (held) {
+    await audit(user.id, "Hold list match on KYC", `${ticket.number}: ${saved!.legal_name}, ID ending ${saved!.id_number.slice(-4)}. Entry: ${held.note}`);
+    fail(path, "This person is on the hold list. Do not buy from them. Tell the owner now.");
+  }
+  await tx(async (q) => {
+    await q(
+      `insert into ticket_kyc (ticket_id, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent,
+                               data_consent, id_file, photo_file, verified_by, verified_at)
+       select $1, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent, true, id_file, photo_file, $2, now()
+         from ticket_kyc where ticket_id = $3`,
+      [ticket.id, user.id, saved!.ticket_id],
+    );
+    await logEvent(q, ticket.id, user.id, "KYC reused from an earlier visit",
+      `${saved!.legal_name}, ${ID_TYPES[saved!.id_type]} ending ${saved!.id_number.slice(-4)}, saved on ${saved!.number}. Same customer confirmed by staff.`);
   });
   revalidatePath(path);
   redirect(path);

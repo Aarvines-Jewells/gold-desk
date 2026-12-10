@@ -76,7 +76,7 @@ export default async function TicketPage({
   const usableXrfs = devices.filter((d) => d.kind === "xrf" && xrfUsable(d));
   // Once any scale is registered, weighing needs one whose certificate is in date.
   const scaleLapsed = activeScales.length > 0 && usableScales.length === 0;
-  const earlier = !kyc && (status === "draft" || status === "signed") ? await earlierKyc(ticket) : null;
+  const earlier = !kyc && (status === "draft" || status === "melting" || status === "signed") ? await earlierKyc(ticket) : null;
   const kycDone = kycMissing(kyc).length === 0;
   const cash = status === "signed" ? await cashPaid(query, ticket.phone, kyc?.id_number ?? null) : { today: 0, total: 0 };
   const nameOnHold = held.some((n) => sameName(n, ticket.customer_name) || (kyc !== null && sameName(n, kyc.legal_name)));
@@ -140,18 +140,18 @@ export default async function TicketPage({
           </p>
         </div>
         {status === "signed" && (
-          <div className="flex flex-wrap gap-2">
-            <a className="btn" href={`/app/tickets/${ticket.id}/slip`} target="_blank">Open voucher (PDF)</a>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+            <a className="btn col-span-2" href={`/app/tickets/${ticket.id}/slip`} target="_blank">Open voucher (PDF)</a>
             {ticket.verify_code && (
               <a
                 className="btn-ghost" target="_blank" rel="noreferrer"
                 href={`https://wa.me/91${phoneKey(ticket.phone)}?text=${encodeURIComponent(receipt)}`}
               >
-                Send receipt on WhatsApp
+                Receipt on WhatsApp
               </a>
             )}
             {ticket.verify_code && (
-              <a className="btn-ghost" href={`sms:+91${phoneKey(ticket.phone)}?body=${encodeURIComponent(receipt)}`}>Send receipt by SMS</a>
+              <a className="btn-ghost" href={`sms:+91${phoneKey(ticket.phone)}?body=${encodeURIComponent(receipt)}`}>Receipt by SMS</a>
             )}
           </div>
         )}
@@ -309,28 +309,28 @@ export default async function TicketPage({
               <table className="w-full text-sm">
                 <caption className="mb-1 text-left text-sm font-semibold">Estimate compared with the melt result</caption>
                 <thead className="border-b border-stone-200">
-                  <tr><th className="th" /><th className="th num">Estimate</th><th className="th num">After melt</th><th className="th num">Change</th></tr>
+                  <tr><th className="th" /><th className="th num max-sm:px-1.5">Estimate</th><th className="th num max-sm:px-1.5">After melt</th><th className="th num max-sm:px-1.5">Change</th></tr>
                 </thead>
                 <tbody>
                   <tr className="border-b border-stone-100">
-                    <th scope="row" className="td text-left font-normal">Weight</th>
-                    <td className="td num">{est.weight.toFixed(2)} g</td><td className="td num">{fin.weight.toFixed(2)} g</td>
-                    <td className="td num">{signed(changePercent(est.weight, fin.weight), 2, "%")}</td>
+                    <th scope="row" className="td max-sm:px-1.5 text-left font-normal">Weight</th>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{est.weight.toFixed(2)} g</td><td className="td num whitespace-nowrap max-sm:px-1.5">{fin.weight.toFixed(2)} g</td>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{signed(changePercent(est.weight, fin.weight), 2, "%")}</td>
                   </tr>
                   <tr className="border-b border-stone-100">
-                    <th scope="row" className="td text-left font-normal">Purity</th>
-                    <td className="td num">{averagePurity(est).toFixed(2)}%</td><td className="td num">{averagePurity(fin).toFixed(2)}%</td>
-                    <td className="td num">{signed(averagePurity(fin) - averagePurity(est), 2, " points")}</td>
+                    <th scope="row" className="td max-sm:px-1.5 text-left font-normal">Purity</th>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{averagePurity(est).toFixed(2)}%</td><td className="td num whitespace-nowrap max-sm:px-1.5">{averagePurity(fin).toFixed(2)}%</td>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{signed(averagePurity(fin) - averagePurity(est), 2, " points")}</td>
                   </tr>
                   <tr className="border-b border-stone-100">
-                    <th scope="row" className="td text-left font-normal">Pure gold</th>
-                    <td className="td num">{est.fine.toFixed(3)} g</td><td className="td num">{fin.fine.toFixed(3)} g</td>
-                    <td className="td num">{signed(changePercent(est.fine, fin.fine), 2, "%")}</td>
+                    <th scope="row" className="td max-sm:px-1.5 text-left font-normal">Pure gold</th>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{est.fine.toFixed(3)} g</td><td className="td num whitespace-nowrap max-sm:px-1.5">{fin.fine.toFixed(3)} g</td>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{signed(changePercent(est.fine, fin.fine), 2, "%")}</td>
                   </tr>
                   <tr>
-                    <th scope="row" className="td text-left font-semibold">Payout</th>
-                    <td className="td num">{inr(est.payout)}</td><td className="td num font-bold">{inr(fin.payout)}</td>
-                    <td className="td num font-semibold">{fin.payout >= est.payout ? "+" : "−"}{inr(Math.abs(fin.payout - est.payout))}</td>
+                    <th scope="row" className="td max-sm:px-1.5 text-left font-semibold">Payout</th>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5">{inr(est.payout)}</td><td className="td num whitespace-nowrap max-sm:px-1.5 font-bold">{inr(fin.payout)}</td>
+                    <td className="td num whitespace-nowrap max-sm:px-1.5 font-semibold">{fin.payout >= est.payout ? "+" : "−"}{inr(Math.abs(fin.payout - est.payout))}</td>
                   </tr>
                 </tbody>
               </table>
@@ -411,9 +411,17 @@ export default async function TicketPage({
               </span>
             </label>
             <SignaturePad />
-            <div className="flex flex-wrap gap-2">
-              <SubmitButton formAction={signTicket} pendingText="Saving…">Accept quote and sign</SubmitButton>
-              <SubmitButton formAction={acceptEstimate} className="btn-ghost" pendingText="Saving…">Accept as estimate and agree to melting</SubmitButton>
+            <div className="grid gap-3 sm:grid-cols-2" id="sign-choice">
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3">
+                <p className="font-semibold">Melt first</p>
+                <p className="mb-3 text-sm text-stone-700">The amount above is an estimate. Next you seal the bag, melt, and enter the weight and purity after melting. The customer is paid on that result and signs again.</p>
+                <SubmitButton formAction={acceptEstimate} className="btn w-full" pendingText="Saving…">Accept as estimate and agree to melting</SubmitButton>
+              </div>
+              <div className="rounded-xl border border-stone-200 p-3">
+                <p className="font-semibold">Buy as it is, no melting</p>
+                <p className="mb-3 text-sm text-stone-700">The amount above is final. The ticket goes straight to payout and no melt details are entered.</p>
+                <SubmitButton formAction={signTicket} className="btn-ghost w-full" pendingText="Saving…">Accept quote and sign (no melting)</SubmitButton>
+              </div>
             </div>
           </form>
           )}

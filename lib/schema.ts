@@ -278,7 +278,7 @@ create trigger files_frozen before update or delete on files
 -- ---------- scales, XRF machines, item photos, custody ----------
 
 alter table files drop constraint if exists files_kind_check;
-alter table files add constraint files_kind_check check (kind in ('id_image','customer_photo','item_photo'));
+alter table files add constraint files_kind_check check (kind in ('id_image','customer_photo','item_photo','visit_selfie'));
 
 create table if not exists devices (
   id serial primary key,

@@ -170,7 +170,24 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       </section>
       <section className="card">
         <h2 className="mb-3 font-semibold">Staff</h2>
-        <div className="mb-4 overflow-x-auto">
+        <ul className="mb-4 divide-y divide-stone-200 text-sm sm:hidden">
+          {users.map((u) => (
+            <li key={u.id} className="flex items-center justify-between gap-3 py-2">
+              <span className="min-w-0">
+                <span className="block font-medium">{u.name} <span className="font-normal capitalize text-stone-500">· {u.role}{u.active ? "" : " (deactivated)"}</span></span>
+                <span className="block break-all text-stone-600">{u.email}</span>
+              </span>
+              {u.id !== me.id && (
+                <form action={setUserActive} className="shrink-0">
+                  <input type="hidden" name="id" value={u.id} />
+                  <input type="hidden" name="active" value={u.active ? "0" : "1"} />
+                  <button className="btn-ghost">{u.active ? "Deactivate" : "Reactivate"}</button>
+                </form>
+              )}
+            </li>
+          ))}
+        </ul>
+        <div className="mb-4 hidden overflow-x-auto sm:block">
         <table className="w-full text-sm">
           <thead className="border-b border-stone-200"><tr><th className="th">Name</th><th className="th">Email</th><th className="th">Role</th><th className="th" /></tr></thead>
           <tbody>

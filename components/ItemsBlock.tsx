@@ -87,7 +87,7 @@ export function ItemsBlock({
         {total !== null && (
           <li className="flex items-baseline justify-between gap-2 px-1">
             <span className="font-semibold">{totalLabel}</span>
-            <span className="text-lg font-bold tabular-nums text-amber-800">{inr(total)}</span>
+            <span className="shrink-0 whitespace-nowrap text-lg font-bold tabular-nums text-amber-800">{inr(total)}</span>
           </li>
         )}
       </ul>

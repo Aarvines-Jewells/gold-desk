@@ -10,7 +10,32 @@ function SummaryTable({ label, rows, owner, name, q }: { label: string; rows: Su
   const num = "px-2 py-1 text-right tabular-nums whitespace-nowrap";
   return (
     <>
-      <div className="overflow-x-auto">
+      <ul className="space-y-2 text-sm sm:hidden">
+        {[...rows, ...(rows.length > 1 ? [null] : [])].map((s) => {
+          const v = (f: (x: Summary) => number) => (s ? f(s) : sum(f));
+          const cells: [string, string][] = [
+            ["Cash", inr(v((x) => x.cash))], ["UPI", inr(v((x) => x.upi))], ["Bank", inr(v((x) => x.bank))],
+            ["Exchange", inr(v((x) => x.exchange))], ["Not yet paid", inr(v((x) => x.unpaid))],
+            ...(owner ? [["Margin at quote", inr(v((x) => x.margin))] as [string, string],
+              ["Realised", s && s.settled === 0 ? "-" : s ? `${inr(s.realised)} (${s.settled} of ${s.tickets})` : inr(sum((x) => x.realised))] as [string, string]] : []),
+          ];
+          return (
+            <li key={s?.key ?? "total"} className={`rounded-lg border p-3 ${s ? "border-stone-200" : "border-amber-300 bg-amber-50"}`}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-semibold">{s?.key ?? "Total"}</span>
+                <span className="font-semibold tabular-nums">{inr(v((x) => x.payout))}</span>
+              </div>
+              <p className="text-stone-600">{v((x) => x.tickets)} tickets · {v((x) => x.fine).toFixed(3)} g pure gold</p>
+              <dl className="mt-2 space-y-1">
+                {cells.map(([k, val]) => (
+                  <div key={k} className="flex justify-between gap-2"><dt className="text-stone-500">{k}</dt><dd className="whitespace-nowrap tabular-nums">{val}</dd></div>
+                ))}
+              </dl>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="hidden overflow-x-auto sm:block">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-stone-200 text-left text-xs text-stone-500">

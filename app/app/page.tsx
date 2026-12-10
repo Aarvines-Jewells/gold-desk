@@ -59,7 +59,7 @@ export default async function TicketsPage({ searchParams }: { searchParams: Prom
       </div>
       <form className="mb-4 flex gap-2" role="search">
         <label className="sr-only" htmlFor="q">Search tickets</label>
-        <input className="input" id="q" name="q" type="search" defaultValue={q} placeholder="Search by ticket number, name or phone" />
+        <input className="input" id="q" name="q" type="search" defaultValue={q} placeholder="Number, name or phone" enterKeyHint="search" />
         <button className="btn-ghost">Search</button>
         {q && <Link href="/app" className="btn-ghost">Clear</Link>}
       </form>
