@@ -19,7 +19,54 @@ export type RateConfig = {
   marketRate: number;
   global: { mode: GlobalMode; value: number };
   bands: Band[];
+  /**
+   * Brackets by the pure gold in one visit. When present they replace the rule for all purities:
+   * the more pure gold the customer brings, the smaller the share kept. A purity with its own rule keeps it.
+   */
+  slabs?: Slab[];
 };
+
+export type Slab = {
+  /** Smallest amount of pure gold in the visit, in grams, that this bracket applies to. */
+  from: number;
+  /** Share of the gold value kept, in percent. */
+  keep: number;
+};
+
+/** The brackets agreed as a starting point: keep 10% on the smallest visits, down to 5% from 100 g. */
+export const SUGGESTED_SLABS: Slab[] = [
+  { from: 0, keep: 10 }, { from: 5, keep: 9 }, { from: 10, keep: 8 }, { from: 20, keep: 7 }, { from: 50, keep: 6 }, { from: 100, keep: 5 },
+];
+
+export const hasSlabs = (cfg: RateConfig) => (cfg.slabs?.length ?? 0) > 0;
+
+/** Pure gold in a set of items, in grams, to the milligram. */
+export const fineGrams = (items: { netWeight: number; purity: number }[]) =>
+  Math.round(items.reduce((s, it) => s + (it.netWeight * it.purity) / 100, 0) * 1000) / 1000;
+
+/** Position of the bracket that `fine` grams of pure gold falls in, or -1 when brackets are off. */
+export function slabIndex(cfg: RateConfig, fine: number): number {
+  const slabs = cfg.slabs ?? [];
+  let found = -1;
+  slabs.forEach((s, i) => { if (fine + 1e-9 >= s.from) found = i; });
+  return slabs.length > 0 && found < 0 ? 0 : found;
+}
+
+/** The rates as they apply to one bracket: the rule for all purities becomes "pay 100 - keep percent". */
+export function configForSlab(cfg: RateConfig, index: number): RateConfig {
+  const slab = cfg.slabs?.[index];
+  return slab ? { ...cfg, global: { mode: "percent", value: Math.round((100 - slab.keep) * 100) / 100 } } : cfg;
+}
+
+/** The rates for a visit with `fine` grams of pure gold. Without brackets this is the config itself. */
+export const configForFine = (cfg: RateConfig, fine: number) => configForSlab(cfg, slabIndex(cfg, fine));
+
+/** "10 g to under 20 g" */
+export function slabLabel(cfg: RateConfig, index: number): string {
+  const slabs = cfg.slabs ?? [], s = slabs[index], next = slabs[index + 1];
+  if (!s) return "";
+  return next ? (s.from === 0 ? `Under ${next.from} g` : `${s.from} g to under ${next.from} g`) : `${s.from} g and above`;
+}
 
 export type Rule = { mode: "percent" | "tunch" | "fixed"; value: number };
 
@@ -121,6 +168,15 @@ export function validateConfig(cfg: RateConfig): string | null {
   const g = cfg.global.value;
   if (!(g >= 0) || (cfg.global.mode === "percent" && g > 100) || (cfg.global.mode === "tunch" && g > 30))
     return "Global rule value is out of range";
+  if (cfg.slabs && cfg.slabs.length > 0) {
+    if (cfg.slabs.length > 12) return "Use at most 12 brackets";
+    if (cfg.slabs[0].from !== 0) return "The first bracket must start at 0 g";
+    for (let i = 0; i < cfg.slabs.length; i++) {
+      const s = cfg.slabs[i];
+      if (!(s.from >= 0) || !(s.keep >= 0 && s.keep <= 100)) return `Bracket ${i + 1}: enter the grams it starts at and a percentage from 0 to 100`;
+      if (i > 0 && !(s.from > cfg.slabs[i - 1].from)) return `Bracket ${i + 1} must start above bracket ${i}`;
+    }
+  }
   if (cfg.bands.length === 0) return "Add at least one purity";
   const seen = new Set<number>();
   for (const b of cfg.bands) {

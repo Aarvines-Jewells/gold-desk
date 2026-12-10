@@ -10,7 +10,7 @@ import { query, tx, type Query } from "@/lib/db";
 import { DEFAULT_BRAND, draftSnapshot, getBrand, holdActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
 import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
-import { quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
+import { configForFine, fineGrams, quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
 import { FLAGS, densityOf, extraTestProblem, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type ExtraTests } from "@/lib/rules";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
@@ -59,6 +59,7 @@ const configSchema = z.object({
   marketRate: z.number(),
   global: z.object({ mode: z.enum(["percent", "tunch"]), value: z.number() }),
   bands: z.array(bandSchema).max(40),
+  slabs: z.array(z.object({ from: z.number(), keep: z.number() })).max(12).optional(),
 });
 
 export async function publishRates(_prev: string | null, form: FormData): Promise<string | null> {
@@ -76,6 +77,7 @@ export async function publishRates(_prev: string | null, form: FormData): Promis
       .map((b) => ({ ...b, value: b.mode === "inherit" ? null : b.value }))
       .sort((a, b) => b.fineness - a.fineness),
   };
+  if (!cfg.slabs || cfg.slabs.length === 0) delete cfg.slabs;
   const err = validateConfig(cfg);
   if (err) return err;
   await query("insert into rate_snapshots (config, created_by) values ($1::text::jsonb, $2)", [JSON.stringify(cfg), user.id]);
@@ -405,6 +407,13 @@ async function freezeQuotes(q: Query, config: RateConfig, items: Item[]) {
   return total;
 }
 
+/**
+ * The rates for this ticket's bracket. The bracket is set by the pure gold weighed at the counter,
+ * and stays the same for the melt result, so a melt loss cannot also push the customer into a worse bracket.
+ */
+const bracketRates = (config: RateConfig, all: Item[]) =>
+  configForFine(config, fineGrams(all.filter((it) => it.stage === "quote").map((it) => ({ netWeight: it.net_weight, purity: it.purity }))));
+
 const sumPayout = (config: RateConfig, items: Item[]) =>
   items.reduce((s, it) => s + quoteItem(config, { netWeight: it.net_weight, purity: it.purity }).payout, 0);
 
@@ -449,14 +458,15 @@ export async function signTicket(form: FormData) {
   const all = await getItems(ticket.id);
   const items = all.filter((it) => it.stage === (melt ? "melt" : "quote"));
   if (items.length === 0) fail(path, melt ? "Record the weight and purity after melting first." : "Add at least one item first.");
-  const total = sumPayout(snap!.config, items);
+  const rates = bracketRates(snap!.config, all);
+  const total = sumPayout(rates, items);
   await mustBeClearToSign(ticket, path, total, all, melt);
-  if (!melt) mustPassExtraTests(path, snap!.config, items, (await getBrand()).extraTestValue);
+  if (!melt) mustPassExtraTests(path, rates, items, (await getBrand()).extraTestValue);
   // The customer signs for the figures on screen. If they moved meanwhile, show the new quote first.
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
   await tx(async (q) => {
-    await freezeQuotes(q, snap!.config, items);
+    await freezeQuotes(q, rates, items);
     await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", rupees(total));
     await q(
       `update tickets set status = 'signed', snapshot_id = $1, total = $2, signature = $3,
@@ -476,16 +486,17 @@ export async function acceptEstimate(form: FormData) {
   if (!snap) fail(path, "No rates are published yet.");
   const items = await getItems(ticket.id);
   if (items.length === 0) fail(path, "Add at least one item first.");
-  const total = sumPayout(snap!.config, items);
+  const rates = bracketRates(snap!.config, items);
+  const total = sumPayout(rates, items);
   await mustBeClearToSign(ticket, path, total, items, false);
-  mustPassExtraTests(path, snap!.config, items, brand.extraTestValue);
+  mustPassExtraTests(path, rates, items, brand.extraTestValue);
   // The melting charge is part of what the customer signs, so it must be the one shown on screen.
   if (brand.meltFee !== Number(form.get("melt_fee") ?? 0))
     fail(path, "The melting charge changed while this ticket was open. Review the terms and sign again.");
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "Rates changed while this ticket was open. Review the updated estimate and sign again.");
   await tx(async (q) => {
-    await freezeQuotes(q, snap!.config, items);
+    await freezeQuotes(q, rates, items);
     await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}${brand.meltFee > 0 ? `. Melting charge of Rs ${brand.meltFee.toLocaleString("en-IN")} agreed if the final payout is refused` : ""}`);
     await q(
       `update tickets set status = 'melting', snapshot_id = $1, estimate_total = $2, estimate_signature = $3,
@@ -501,7 +512,8 @@ export async function declineTicket(form: FormData) {
   const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
   const melt = ticket.status === "melting";
   const snap = melt ? await snapshotById(ticket.snapshot_id!) : await draftSnapshot(ticket);
-  const items = (await getItems(ticket.id)).filter((it) => it.stage === (melt ? "melt" : "quote"));
+  const all = await getItems(ticket.id);
+  const items = all.filter((it) => it.stage === (melt ? "melt" : "quote"));
   // Melted gold cannot simply walk out: the customer signs for what was handed back.
   const handBack = melt && items.length > 0;
   const signature = handBack ? readSignature(form, path) : null;
@@ -534,7 +546,7 @@ export async function declineTicket(form: FormData) {
       await q("insert into custody_events (ticket_id, type, note, user_id) values ($1,'returned',$2,$3)",
         [ticket.id, `Melted gold, ${weight.toFixed(3)} g, handed back to the customer, who signed for it`, user.id]);
     }
-    const total = snap ? await freezeQuotes(q, snap.config, items) : null;
+    const total = snap ? await freezeQuotes(q, bracketRates(snap.config, all), items) : null;
     await logEvent(
       q, ticket.id, user.id,
       melt ? "Customer declined the final payout" : "Customer declined the quote",
@@ -630,7 +642,7 @@ export async function holdRate(form: FormData) {
   if (ticket.hold_until) fail(path, "The rate has already been held once on this ticket.");
   if (!snap) fail(path, "No rates are published yet.");
   if (items.length === 0) fail(path, "Add at least one item first.");
-  const total = sumPayout(snap!.config, items);
+  const total = sumPayout(bracketRates(snap!.config, items), items);
   await tx(async (q) => {
     await q("update tickets set hold_snapshot_id = $1, hold_until = now() + make_interval(hours => $2), hold_by = $3 where id = $4 and status = 'draft'",
       [snap!.id, brand.holdHours, user.id, ticket.id]);

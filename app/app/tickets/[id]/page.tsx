@@ -24,7 +24,7 @@ import { getDisputes, invoicesFor, lotOfTicket } from "@/lib/books-data";
 import { query } from "@/lib/db";
 import { inr, inr2, when } from "@/lib/format";
 import { averagePurity, changePercent, stageTotals } from "@/lib/melt";
-import { quoteItem, type ItemQuote, type RateConfig } from "@/lib/pricing";
+import { configForFine, fineGrams, hasSlabs, quoteItem, slabIndex, slabLabel, type ItemQuote, type RateConfig } from "@/lib/pricing";
 import { FLAGS, extraTestProblem, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
 
 const STATUS_TEXT = {
@@ -86,8 +86,14 @@ export default async function TicketPage({
 
   const quoteItems = items.filter((it) => it.stage === "quote");
   const meltItems = items.filter((it) => it.stage === "melt");
-  const quoteQuotes = status === "draft" ? live(quoteItems, snap?.config) : quoteItems.map((it) => it.calc);
-  const meltQuotes = status === "melting" ? live(meltItems, snap?.config) : meltItems.map((it) => it.calc);
+  // The bracket comes from the pure gold weighed at the counter, and stays the same after melting.
+  const visitFine = fineGrams(quoteItems.map((it) => ({ netWeight: it.net_weight, purity: it.purity })));
+  const rates = snap ? configForFine(snap.config, visitFine) : undefined;
+  const slabAt = snap && hasSlabs(snap.config) && quoteItems.length > 0 ? slabIndex(snap.config, visitFine) : -1;
+  const slab = slabAt >= 0 ? snap!.config.slabs![slabAt] : null;
+  const nextSlab = slabAt >= 0 ? snap!.config.slabs![slabAt + 1] ?? null : null;
+  const quoteQuotes = status === "draft" ? live(quoteItems, rates) : quoteItems.map((it) => it.calc);
+  const meltQuotes = status === "melting" ? live(meltItems, rates) : meltItems.map((it) => it.calc);
   const quoteTotal = status === "draft" ? sum(quoteQuotes) : melted ? ticket.estimate_total ?? 0 : ticket.total ?? sum(quoteQuotes);
   const meltTotal = status === "melting" ? sum(meltQuotes) : ticket.total ?? 0;
   // The figures the customer is being paid on: the melt result once there is one, else the counter quote.
@@ -247,6 +253,14 @@ export default async function TicketPage({
           removableOn={status === "draft" && canWrite ? ticket.id : undefined}
           empty="No items yet."
         />
+        {slab && (
+          <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm" id="bracket">
+            <span className="font-semibold">Bracket: {slabLabel(snap!.config, slabAt).toLowerCase()} of pure gold.</span>{" "}
+            This visit has {visitFine.toFixed(3)} g of pure gold, so we pay {100 - slab.keep}% of the gold value.
+            {status === "draft" && nextSlab && <> {(nextSlab.from - visitFine).toFixed(3)} g more pure gold reaches the next bracket, which pays {100 - nextSlab.keep}%.</>}
+            {melted && <> The bracket was fixed when the estimate was accepted.</>}
+          </p>
+        )}
         {holdRunning && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
             <p>These rates are held for the customer until <span className="font-semibold">{when(ticket.hold_until!)}</span>. After that the ticket goes back to the rates of the day.</p>

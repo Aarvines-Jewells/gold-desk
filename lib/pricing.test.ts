@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_BANDS, bandForPurity, finenessForKarat, bandKeepPercent, bandPayoutPerGram, quoteItem, validateConfig,
+  SUGGESTED_SLABS, configForFine, fineGrams, slabIndex, slabLabel,
   type RateConfig,
 } from "./pricing.ts";
 
@@ -83,4 +84,33 @@ test("gold content scales from 24K = 99.95%", () => {
   assert.equal(finenessForKarat(23), 95.79);
   assert.equal(finenessForKarat(22), 91.62);
   assert.equal(finenessForKarat(18), 74.96);
+});
+
+test("brackets by pure gold in the visit", () => {
+  const c = cfg({ marketRate: 12737, global: { mode: "percent", value: 95 }, slabs: SUGGESTED_SLABS });
+  assert.equal(slabIndex(cfg(), 50), -1);
+  const plain = cfg();
+  assert.equal(configForFine(plain, 50), plain);
+  assert.deepEqual([0, 4.999, 5, 9.999, 10, 20, 49.999, 50, 100, 5000].map((f) => slabIndex(c, f)), [0, 0, 1, 1, 2, 3, 3, 4, 5, 5]);
+  assert.equal(slabLabel(c, 0), "Under 5 g");
+  assert.equal(slabLabel(c, 2), "10 g to under 20 g");
+  assert.equal(slabLabel(c, 5), "100 g and above");
+  // 10 g at 72% is 7.2 g of pure gold: the 5 to 10 g bracket pays 91%.
+  const fine = fineGrams([{ netWeight: 10, purity: 72 }]);
+  assert.equal(fine, 7.2);
+  const q = quoteItem(configForFine(c, fine), { netWeight: 10, purity: 72 });
+  assert.deepEqual(q.rule, { mode: "percent", value: 91 });
+  assert.equal(q.payout, Math.round(10 * 12737 * 0.72 * 0.91));
+  // Two items are added together for the bracket.
+  assert.equal(slabIndex(c, fineGrams([{ netWeight: 10, purity: 72 }, { netWeight: 5, purity: 91.62 }])), 2);
+  // A purity with its own rule keeps it in every bracket.
+  const own = { ...c, bands: c.bands.map((b) => (b.karat === 22 ? { ...b, mode: "percent" as const, value: 97 } : b)) };
+  assert.deepEqual(quoteItem(configForFine(own, 1), { netWeight: 1, purity: 91.7 }).rule, { mode: "percent", value: 97 });
+});
+
+test("bracket validation", () => {
+  assert.equal(validateConfig(cfg({ slabs: SUGGESTED_SLABS })), null);
+  assert.match(validateConfig(cfg({ slabs: [{ from: 5, keep: 9 }] }))!, /start at 0/);
+  assert.match(validateConfig(cfg({ slabs: [{ from: 0, keep: 10 }, { from: 0, keep: 9 }] }))!, /must start above/);
+  assert.match(validateConfig(cfg({ slabs: [{ from: 0, keep: 101 }] }))!, /percentage/);
 });

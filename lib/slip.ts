@@ -11,6 +11,8 @@ const safe = (s: string) => s.replace(/[^\x20-\x7E\xA0-\xFF]/g, "?");
 
 export async function buildSlip(
   ticket: Ticket, items: Item[], brand: Brand, verifyUrl: string, kyc: Kyc | null, payments: Payment[],
+  /** The ticket was priced on rates that pay by bracket of pure gold. */
+  snapHasSlabs = false,
 ): Promise<Uint8Array> {
   const melted = ticket.estimate_at !== null;
   const counted = items.filter((it) => it.stage === "quote");
@@ -65,6 +67,12 @@ export async function buildSlip(
       text(`Paid as ${q.bandKarat}K: ${describeRule(q.rule)}. Tested by ${it.purity_source}.`, cols.item, 8, font, grey); y -= 16;
     }
   };
+  // With brackets, every item on a ticket is paid at the same share of gold value.
+  const share = [...counted, ...paid].find((it) => it.calc?.rule.mode === "percent")?.calc?.rule.value;
+  if (snapHasSlabs && share !== undefined) {
+    const fineIn = counted.reduce((s, it) => s + (it.net_weight * it.purity) / 100, 0);
+    text(`Bracket: ${fineIn.toFixed(3)} g of pure gold in this visit, paid at ${share}% of gold value.`, L, 9); y -= 16;
+  }
   if (melted) {
     text(`Estimate before melting, accepted ${ticket.estimate_at ? when(ticket.estimate_at) : ""}`, L, 10, bold); y -= 16;
     table(counted);
