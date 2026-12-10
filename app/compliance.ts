@@ -8,6 +8,7 @@ import { cashPaid, earlierKyc, getBrand, getKyc, holdMatch, otherNamesOnAccount 
 import { hasOpenDispute } from "@/lib/books-data";
 import { query, tx } from "@/lib/db";
 import { CUSTODY, ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
+import { writeStoreId } from "@/lib/scope";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 export type FormState = { error: string; values: Record<string, string> } | null;
@@ -122,13 +123,34 @@ export async function reuseKyc(form: FormData) {
   await tx(async (q) => {
     await q(
       `insert into ticket_kyc (ticket_id, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent,
-                               data_consent, id_file, photo_file, verified_by, verified_at)
-       select $1, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent, true, id_file, photo_file, $2, now()
+                               data_consent, id_file, photo_file, form97_file, verified_by, verified_at)
+       select $1, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent, true, id_file, photo_file, form97_file, $2, now()
          from ticket_kyc where ticket_id = $3`,
       [ticket.id, user.id, saved!.ticket_id],
     );
     await logEvent(q, ticket.id, user.id, "KYC reused from an earlier visit",
       `${saved!.legal_name}, ${ID_TYPES[saved!.id_type]} ending ${saved!.id_number.slice(-4)}, saved on ${saved!.number}. Same customer confirmed by staff.`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+/** A photo of the signed Form 97. Allowed while the ticket is still open, even after the rest of KYC is locked. */
+export async function uploadForm97(_prev: FormState, form: FormData): Promise<FormState> {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const existing = await getKyc(ticket.id);
+  if (!existing) return { error: "Save the customer's KYC before attaching Form 97.", values: {} };
+  const photo = readPhoto(form, "form97");
+  if (photo.error || !photo.b64) return { error: photo.error ?? "Take a photo of the signed Form 97.", values: {} };
+  await tx(async (q) => {
+    const bytes = Buffer.from(photo.b64!, "base64");
+    const [{ id }] = await q<{ id: number }>(
+      `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
+       values ($1, 'form97', 'image/jpeg', decode($2, 'base64'), $3, $4, (now() + interval '8 years')::date, $5) returning id`,
+      [ticket.id, photo.b64, bytes.length, createHash("sha256").update(bytes).digest("hex"), user.id],
+    );
+    await q("update ticket_kyc set form97_file = $1, updated_at = now() where ticket_id = $2", [id, ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Form 97 filed", "Signed declaration photographed");
   });
   revalidatePath(path);
   redirect(path);
@@ -200,10 +222,10 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
 
     await q(
       `insert into payments (ticket_id, mode, amount, holder_name, account_no, ifsc, upi_id, utr, name_matched,
-                             exception_reason, phone_key, id_key, paid_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+                             exception_reason, phone_key, id_key, paid_by, store_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [ticket.id, p.mode, p.amount, cash ? null : p.holder_name, cash || upi ? null : p.account_no, cash || upi ? null : p.ifsc,
-       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id],
+       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id, ticket.store_id],
     );
     const to = cash ? "" : upi ? ` to ${p.upi_id}` : ` to account ending ${p.account_no.slice(-4)}`;
     await logEvent(q, ticket.id, user.id, "Payment recorded",
@@ -282,14 +304,16 @@ export async function addDevice(form: FormData) {
     if (cls !== "I" && cls !== "II") fail("/app/settings", "Jewellery scales must be accuracy class I or II.");
     if (cert.length < 2) fail("/app/settings", "Enter the verification certificate number.");
     if (!isDate(on) || !isDate(until) || until < on) fail("/app/settings", "Enter the date the scale was verified and the date the certificate runs out.");
+    const storeId = await writeStoreId(owner);
     await query(
-      `insert into devices (kind, label, accuracy_class, certificate_no, verified_on, valid_until, location, added_by)
-       values ('scale', $1, $2, $3, $4::date, $5::date, $6, $7)`,
-      [label, cls, cert, on, until, location, owner.id],
+      `insert into devices (kind, label, accuracy_class, certificate_no, verified_on, valid_until, location, added_by, store_id)
+       values ('scale', $1, $2, $3, $4::date, $5::date, $6, $7, $8)`,
+      [label, cls, cert, on, until, location, owner.id, storeId],
     );
     await audit(owner.id, "Scale added", `${label}, class ${cls}, certificate ${cert}, valid until ${until}, ${location}`);
   } else {
-    await query("insert into devices (kind, label, added_by) values ('xrf', $1, $2)", [label, owner.id]);
+    const storeId = await writeStoreId(owner);
+    await query("insert into devices (kind, label, added_by, store_id) values ('xrf', $1, $2, $3)", [label, owner.id, storeId]);
     await audit(owner.id, "XRF machine added", label);
   }
   revalidatePath("/app", "layout");
@@ -325,6 +349,14 @@ export async function addCustody(form: FormData) {
   const type = text(form, "type", 12), bag = text(form, "bag_id", 40).toUpperCase(), note = text(form, "note", 200);
   if (!ticket.estimate_at) fail(path, "Custody is recorded for items that go for melting.");
   if (!(type in CUSTODY)) fail(path, "Choose what happened to the gold.");
+  const paid = ticket.paid > 0;
+  if (paid) {
+    if (user.role !== "owner") fail(path, "This ticket has been paid, so the custody trail is locked. Only the owner can add a note.");
+    if (type !== "note") fail(path, "After payment the custody trail cannot be changed. The owner can add a note, which is kept in the audit log.");
+    if (note.length < 3) fail(path, "Write the note.");
+  } else if (type === "note") {
+    fail(path, "Owner notes are for after the ticket has been paid.");
+  }
   if (type === "sealed" && bag.length < 3) fail(path, "Enter the number printed on the sealed bag.");
   if (type !== "sealed" && note.length < 3) fail(path, "Say who has the gold now, or where it is.");
   await tx(async (q) => {
@@ -332,6 +364,7 @@ export async function addCustody(form: FormData) {
       ticket.id, type, type === "sealed" ? bag : null, note, user.id,
     ]);
     await logEvent(q, ticket.id, user.id, `Custody: ${CUSTODY[type as keyof typeof CUSTODY]}`, type === "sealed" ? `Bag ${bag}. ${note}`.trim() : note);
+    if (type === "note") await audit(user.id, "Custody note after payment", `${ticket.number}: ${note}`, q);
   });
   revalidatePath(path);
   redirect(path);

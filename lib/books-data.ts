@@ -7,42 +7,45 @@ const FINE = `(select coalesce(sum((it.gross_weight - it.deduct_weight) * it.pur
                 where it.ticket_id = t.id and it.stage = case when t.estimate_at is null then 'quote' else 'melt' end)`;
 const PAID = `(select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null)`;
 
-export type StockTicket = { id: number; number: string; customer_name: string; signed_at: Date; total: number; fine: number };
+export type StockTicket = { id: number; number: string; customer_name: string; signed_at: Date; total: number; fine: number; store_id: number | null };
 
 /** Paid tickets whose gold is not in any lot yet. */
-export async function ticketsForLot(q: Query = query): Promise<StockTicket[]> {
+export async function ticketsForLot(q: Query = query, storeId: number | null = null): Promise<StockTicket[]> {
   return q<StockTicket>(
-    `select t.id, t.number, t.customer_name, t.signed_at, t.total, ${FINE} as fine
+    `select t.id, t.number, t.customer_name, t.signed_at, t.total, t.store_id, ${FINE} as fine
        from tickets t
       where t.status = 'signed' and ${PAID} >= t.total
+        and ($1::int is null or t.store_id = $1)
         and not exists (select 1 from lot_tickets lt where lt.ticket_id = t.id)
       order by t.signed_at`,
+    [storeId],
   );
 }
 
 export type Stock = { unpaid: number; loose: number; open: number; dispatched: number; settled: number };
 
 /** Pure gold in grams at each stage between the counter and the refiner's payment. */
-export async function stockSummary(): Promise<Stock> {
+export async function stockSummary(storeId: number | null = null): Promise<Stock> {
   const [row] = await query<Stock>(
     `with tk as (
        select t.id, ${FINE} as fine, ${PAID} >= t.total as paid, l.status as lot
          from tickets t
          left join lot_tickets lt on lt.ticket_id = t.id
          left join lots l on l.id = lt.lot_id
-        where t.status = 'signed')
+        where t.status = 'signed' and ($1::int is null or t.store_id = $1))
      select coalesce(sum(fine) filter (where lot is null and not paid), 0)::float8 as unpaid,
             coalesce(sum(fine) filter (where lot is null and paid), 0)::float8 as loose,
             coalesce(sum(fine) filter (where lot = 'open'), 0)::float8 as open,
             coalesce(sum(fine) filter (where lot = 'dispatched'), 0)::float8 as dispatched,
             coalesce(sum(fine) filter (where lot = 'settled'), 0)::float8 as settled
        from tk`,
+    [storeId],
   );
   return row;
 }
 
 export type Lot = {
-  id: number; number: string; status: "open" | "dispatched" | "settled";
+  id: number; number: string; status: "open" | "dispatched" | "settled"; store_id: number | null;
   dispatch_to: string | null; refiner_gstin: string | null; dispatch_date: string | null;
   credited_fine: number | null; sale_value: number | null; gst_amount: number | null;
   charges: number; other_costs: number; payment_date: string | null;
@@ -50,14 +53,19 @@ export type Lot = {
   tickets: number; fine: number; payout: number;
 };
 
-const LOT_COLS = `l.id, l.number, l.status, l.dispatch_to, l.refiner_gstin, l.dispatch_date::text, l.credited_fine::float8,
+const LOT_COLS = `l.id, l.number, l.status, l.store_id, l.dispatch_to, l.refiner_gstin, l.dispatch_date::text, l.credited_fine::float8,
   l.sale_value::float8, l.gst_amount::float8, l.charges::float8, l.other_costs::float8, l.payment_date::text, l.created_at,
   u.name as created_by_name,
   (select count(*)::int from lot_tickets lt where lt.lot_id = l.id) as tickets,
   (select coalesce(sum(lt.fine), 0)::float8 from lot_tickets lt where lt.lot_id = l.id) as fine,
   (select coalesce(sum(lt.payout), 0)::int from lot_tickets lt where lt.lot_id = l.id) as payout`;
 
-export const listLots = () => query<Lot>(`select ${LOT_COLS} from lots l join users u on u.id = l.created_by order by l.id desc`);
+export const listLots = (storeId?: number | null) =>
+  query<Lot>(
+    `select ${LOT_COLS} from lots l join users u on u.id = l.created_by
+      where ($1::int is null or l.store_id = $1) order by l.id desc`,
+    [storeId ?? null],
+  );
 
 export async function getLot(id: number, q: Query = query): Promise<Lot | null> {
   const [lot] = await q<Lot>(`select ${LOT_COLS} from lots l join users u on u.id = l.created_by where l.id = $1`, [id]);

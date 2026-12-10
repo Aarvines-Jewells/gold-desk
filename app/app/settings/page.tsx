@@ -3,6 +3,7 @@ import { addDevice, recordXrfCheck, setDeviceActive } from "@/app/compliance";
 import { Notice } from "@/components/Notice";
 import { ROLES, requireUser } from "@/lib/auth";
 import { getBrand, listDevices } from "@/lib/data";
+import { viewStoreId } from "@/lib/scope";
 import { scaleUsable, todayIST, xrfUsable } from "@/lib/rules";
 import { query } from "@/lib/db";
 
@@ -15,7 +16,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     query<{ id: number; name: string; email: string; role: string; active: boolean }>(
       "select id, name, email, role, active from users order by id",
     ),
-    listDevices(),
+    listDevices(await viewStoreId(me)),
   ]);
   return (
     <>

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Notice } from "@/components/Notice";
 import { CAN_WRITE_TICKETS, requireUser } from "@/lib/auth";
 import { getBrand, latestSnapshot, listDevices, listTickets, type Ticket } from "@/lib/data";
+import { viewStoreId } from "@/lib/scope";
 import { inr, when } from "@/lib/format";
 
 const badge: Record<Ticket["status"], string> = {
@@ -29,7 +30,8 @@ const Status = ({ t }: { t: Ticket }) => {
 export default async function TicketsPage({ searchParams }: { searchParams: Promise<{ error?: string; q?: string }> }) {
   const user = await requireUser();
   const { error, q = "" } = await searchParams;
-  const [tickets, snap, brand, devices] = await Promise.all([listTickets(user, q), latestSnapshot(), getBrand(), listDevices()]);
+  const view = await viewStoreId(user);
+  const [tickets, snap, brand, devices] = await Promise.all([listTickets(user, q), latestSnapshot(view), getBrand(), listDevices(view)]);
   const scales = devices.filter((d) => d.kind === "scale" && d.active);
   const none = q ? `No tickets match "${q}".` : "No tickets yet.";
   return (
