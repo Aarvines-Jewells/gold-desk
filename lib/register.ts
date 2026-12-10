@@ -26,6 +26,10 @@ const cell = (v: string | number) => {
   return `"${safe.replace(/"/g, '""')}"`;
 };
 
+/** A CSV file with a byte-order mark, so spreadsheet programs read names and rupee figures correctly. */
+export const toCsv = (head: string[], rows: (string | number)[][]) =>
+  "﻿" + [head, ...rows].map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
+
 export function registerCsv(rows: RegisterRow[]): string {
   const head = ["Date and time (IST)", "Ticket", "Seller name", "Address", "Mobile", "ID", "Items", "Gross g", "Net g", "Pure gold g",
     "Price paid Rs", "Payments", "Status", "Staff"];

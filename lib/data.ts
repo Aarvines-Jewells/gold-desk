@@ -38,6 +38,14 @@ export type Brand = {
   weighSpread: number;
   /** XRF readings on one item further apart than this, in percentage points, are flagged. */
   readingSpread: number;
+  /** GST charged on sale invoices, in percent. */
+  gstRate: number;
+  hsnBullion: string;
+  hsnJewellery: string;
+  /** Start of every invoice number, before the financial year and the running number. */
+  invoicePrefix: string;
+  /** The owner has ticked that their CA confirmed the GST treatment. Invoices cannot be issued before that. */
+  gstConfirmed: boolean;
 };
 export const DEFAULT_BRAND: Brand = {
   brandName: "Gold Desk",
@@ -52,6 +60,11 @@ export const DEFAULT_BRAND: Brand = {
   varianceLimit: 5,
   weighSpread: 0.02,
   readingSpread: 1,
+  gstRate: 3,
+  hsnBullion: "7108",
+  hsnJewellery: "7113",
+  invoicePrefix: "GD",
+  gstConfirmed: false,
 };
 
 export async function getBrand(): Promise<Brand> {

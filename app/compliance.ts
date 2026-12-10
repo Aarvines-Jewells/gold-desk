@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { CAN_PAY, SENIOR, requireUser } from "@/lib/auth";
 import { cashPaid, getBrand, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
+import { hasOpenDispute } from "@/lib/books-data";
 import { query, tx } from "@/lib/db";
 import { CUSTODY, ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
@@ -131,6 +132,7 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
     await q("select id from tickets where id = $1 for update", [ticket.id]);
     const [{ paid }] = await q<{ paid: number }>(
       "select coalesce(sum(amount), 0)::int as paid from payments where ticket_id = $1 and reversed_at is null", [ticket.id]);
+    if (await hasOpenDispute(ticket.id, q)) return "A dispute is open on this ticket. Payout is on hold until the owner or a manager closes it.";
     const problem = paymentProblem(p, total - paid);
     if (problem) return problem;
 

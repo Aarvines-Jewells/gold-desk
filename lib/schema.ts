@@ -317,4 +317,160 @@ create index if not exists custody_ticket on custody_events (ticket_id, id);
 drop trigger if exists custody_frozen on custody_events;
 create trigger custody_frozen before update or delete on custody_events
   for each row execute function gd_append_only();
+
+-- ---------- Phase 2: lots, invoices, disputes ----------
+
+alter table payments drop constraint if exists payments_mode_check;
+alter table payments add constraint payments_mode_check check (mode in ('cash','upi','imps','neft','rtgs','exchange'));
+
+-- A lot is the melted gold from several paid tickets, sent to one refiner or buyer.
+create table if not exists lots (
+  id serial primary key,
+  number text unique,
+  status text not null default 'open' check (status in ('open','dispatched','settled')),
+  dispatch_to text,
+  refiner_gstin text,
+  dispatch_date date,
+  credited_fine numeric(12,3),
+  sale_value numeric(14,2),
+  gst_amount numeric(14,2),
+  charges numeric(14,2) not null default 0,
+  other_costs numeric(14,2) not null default 0,
+  payment_date date,
+  created_by integer not null references users(id),
+  created_at timestamptz not null default now()
+);
+
+-- ticket_id is the key, so a ticket can sit in one lot only.
+create table if not exists lot_tickets (
+  ticket_id integer primary key references tickets(id),
+  lot_id integer not null references lots(id),
+  fine numeric(12,3) not null check (fine > 0),
+  payout integer not null,
+  added_by integer not null references users(id),
+  added_at timestamptz not null default now()
+);
+create index if not exists lot_tickets_lot on lot_tickets (lot_id);
+
+create or replace function gd_lot_frozen() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.status <> 'open' then raise exception 'Lot % cannot be deleted', old.number; end if;
+    return old;
+  end if;
+  if old.status = 'settled' then
+    raise exception 'Lot % is settled and can no longer be changed', old.number;
+  end if;
+  return new;
+end $$;
+
+create or replace function gd_lot_tickets_frozen() returns trigger language plpgsql as $$
+declare st text;
+begin
+  if tg_op = 'UPDATE' then raise exception 'Lot contents cannot be edited'; end if;
+  select status into st from lots where id = coalesce(new.lot_id, old.lot_id);
+  if st <> 'open' then
+    raise exception 'Tickets can only be added to or removed from an open lot';
+  end if;
+  return coalesce(new, old);
+end $$;
+
+drop trigger if exists lots_frozen on lots;
+create trigger lots_frozen before update or delete on lots
+  for each row execute function gd_lot_frozen();
+drop trigger if exists lot_tickets_frozen on lot_tickets;
+create trigger lot_tickets_frozen before insert or update or delete on lot_tickets
+  for each row execute function gd_lot_tickets_frozen();
+
+create table if not exists invoices (
+  id serial primary key,
+  number text unique not null,
+  type text not null check (type in ('bullion_sale','exchange')),
+  lot_id integer references lots(id),
+  ticket_id integer references tickets(id),
+  buyer_name text not null,
+  buyer_gstin text,
+  buyer_address text,
+  description text not null,
+  hsn text not null,
+  weight numeric(12,3),
+  gst_rate numeric(5,2) not null,
+  taxable numeric(14,2) not null check (taxable > 0),
+  cgst numeric(14,2) not null default 0,
+  sgst numeric(14,2) not null default 0,
+  igst numeric(14,2) not null default 0,
+  total numeric(14,2) not null,
+  old_gold_credit integer not null default 0,
+  payable numeric(14,2) not null,
+  payment_id integer references payments(id),
+  seller jsonb not null,
+  status text not null default 'issued' check (status in ('issued','cancelled')),
+  cancel_reason text,
+  cancelled_by integer references users(id),
+  cancelled_at timestamptz,
+  created_by integer not null references users(id),
+  created_at timestamptz not null default now(),
+  check ((type = 'bullion_sale') = (lot_id is not null)),
+  check ((type = 'exchange') = (ticket_id is not null))
+);
+create unique index if not exists invoices_one_per_lot on invoices (lot_id) where status = 'issued';
+
+create or replace function gd_invoice_frozen() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then raise exception 'Invoices cannot be deleted'; end if;
+  if old.status = 'cancelled' or new.status <> 'cancelled'
+     or (to_jsonb(new) - 'status' - 'cancel_reason' - 'cancelled_by' - 'cancelled_at')
+        is distinct from (to_jsonb(old) - 'status' - 'cancel_reason' - 'cancelled_by' - 'cancelled_at') then
+    raise exception 'An issued invoice can only be cancelled';
+  end if;
+  return new;
+end $$;
+drop trigger if exists invoices_frozen on invoices;
+create trigger invoices_frozen before update or delete on invoices
+  for each row execute function gd_invoice_frozen();
+
+create table if not exists disputes (
+  id serial primary key,
+  ticket_id integer not null references tickets(id),
+  type text not null check (type in ('refused_after_melt','disputed_result')),
+  reason text not null,
+  sample_id text,
+  sample_until date,
+  reassay_centre text,
+  reassay_requested_on date,
+  reassay_purity numeric(5,2) check (reassay_purity > 0 and reassay_purity <= 100),
+  cost_bearer text check (cost_bearer in ('customer','shop','split')),
+  resolution text check (resolution in ('returned','renegotiated','upheld')),
+  resolution_note text,
+  return_signature text,
+  opened_by integer not null references users(id),
+  opened_at timestamptz not null default now(),
+  resolved_by integer references users(id),
+  resolved_at timestamptz,
+  check (type <> 'disputed_result' or sample_id is not null)
+);
+create unique index if not exists disputes_one_open on disputes (ticket_id) where resolution is null;
+
+create or replace function gd_dispute_frozen() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then raise exception 'Disputes cannot be deleted'; end if;
+  if old.resolution is not null then raise exception 'A resolved dispute can no longer be changed'; end if;
+  return new;
+end $$;
+drop trigger if exists disputes_frozen on disputes;
+create trigger disputes_frozen before update or delete on disputes
+  for each row execute function gd_dispute_frozen();
+
+-- The owner's private log of transactions looked at as suspicious.
+create table if not exists str_log (
+  id serial primary key,
+  ticket_number text,
+  note text not null,
+  decision text not null check (decision in ('watch','reported','cleared')),
+  user_id integer not null references users(id),
+  created_at timestamptz not null default now()
+);
+drop trigger if exists str_frozen on str_log;
+create trigger str_frozen before update or delete on str_log
+  for each row execute function gd_append_only();
 `;

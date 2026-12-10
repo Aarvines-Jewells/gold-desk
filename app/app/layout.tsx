@@ -9,6 +9,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const user = await requireUser();
   const brand = await getBrand();
   const senior = SENIOR.includes(user.role);
+  const books = senior || user.role === "accountant";
   return (
     <div>
       <header className="border-b border-stone-200 bg-white">
@@ -17,6 +18,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <nav className="flex flex-1 flex-wrap gap-4 text-sm font-medium text-stone-700">
             <Link href="/app" className="hover:text-amber-800">Tickets</Link>
             {senior && <Link href="/app/register" className="hover:text-amber-800">Register</Link>}
+            {senior && <Link href="/app/lots" className="hover:text-amber-800">Stock and lots</Link>}
+            {books && <Link href="/app/invoices" className="hover:text-amber-800">Invoices</Link>}
+            {books && <Link href="/app/reports" className="hover:text-amber-800">Reports</Link>}
             {senior && <Link href="/app/holds" className="hover:text-amber-800">Hold list</Link>}
             {user.role === "owner" && <Link href="/app/rates" className="hover:text-amber-800">Payout rates</Link>}
             {user.role === "owner" && <Link href="/app/settings" className="hover:text-amber-800">Settings</Link>}

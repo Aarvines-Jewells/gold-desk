@@ -1,4 +1,7 @@
+import { addStr } from "@/app/books";
 import { addHold, setHoldActive } from "@/app/compliance";
+import { STR_DECISIONS } from "@/lib/books";
+import { listStr } from "@/lib/books-data";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { SENIOR, requireUser } from "@/lib/auth";
@@ -7,8 +10,8 @@ import { when } from "@/lib/format";
 import { mask } from "@/lib/rules";
 
 export default async function HoldsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  await requireUser(SENIOR);
-  const [{ error, saved }, holds] = await Promise.all([searchParams, listHolds()]);
+  const user = await requireUser(SENIOR);
+  const [{ error, saved }, holds, strs] = await Promise.all([searchParams, listHolds(), user.role === "owner" ? listStr() : []]);
   return (
     <>
       <h1 className="mb-1 text-xl font-bold">Hold list</h1>
@@ -51,6 +54,32 @@ export default async function HoldsPage({ searchParams }: { searchParams: Promis
             </li>
           ))}
         </ul>
+      )}
+      {user.role === "owner" && (
+        <section className="card mt-4" id="str">
+          <h2 className="mb-1 font-semibold">Suspicious transaction log (owner only)</h2>
+          <p className="mb-3 text-sm text-stone-600">A private record of sales that looked wrong and what you decided. Entries cannot be edited or deleted. Staff and the customer never see this.</p>
+          <form action={addStr} className="grid gap-3 sm:grid-cols-2">
+            <div><label className="label" htmlFor="str_ticket">Ticket number (if any)</label><input className="input uppercase" id="str_ticket" name="ticket_number" maxLength={20} placeholder="GD-00012" /></div>
+            <div>
+              <label className="label" htmlFor="str_decision">Decision</label>
+              <select className="input" id="str_decision" name="decision" defaultValue="watch">{Object.entries(STR_DECISIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+            </div>
+            <div className="sm:col-span-2"><label className="label" htmlFor="str_note">What looked suspicious, and what you did</label><textarea className="input" id="str_note" name="note" required minLength={10} maxLength={500} rows={3} /></div>
+            <div className="sm:col-span-2"><SubmitButton className="btn-ghost" pendingText="Adding…">Add entry</SubmitButton></div>
+          </form>
+          {strs.length > 0 && (
+            <ol className="mt-3 space-y-2 text-sm">
+              {strs.map((s) => (
+                <li key={s.id} className="rounded-lg border border-stone-200 p-3">
+                  <p className="font-medium">{STR_DECISIONS[s.decision]}{s.ticket_number ? ` · ${s.ticket_number}` : ""}</p>
+                  <p>{s.note}</p>
+                  <p className="text-xs text-stone-500">{when(s.created_at)} · {s.user_name}</p>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
       )}
     </>
   );

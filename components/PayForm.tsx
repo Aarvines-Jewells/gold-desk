@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { recordPayment } from "@/app/compliance";
-import { PAY_MODES, type PayMode } from "@/lib/rules";
+import { MANUAL_MODES, PAY_MODES, type PayMode } from "@/lib/rules";
 
 /** Records one payment against a signed ticket. Cash is only offered while the customer's daily cash limit has room. */
 export function PayForm({
@@ -10,7 +10,7 @@ export function PayForm({
 }: { ticketId: number; remaining: number; cashRoom: number; legalName: string; isOwner: boolean }) {
   const [state, action, pending] = useActionState(recordPayment, null);
   const v = state?.values ?? {};
-  const modes = (Object.keys(PAY_MODES) as PayMode[]).filter((m) => m !== "cash" || cashRoom > 0);
+  const modes = ([...MANUAL_MODES] as PayMode[]).filter((m) => m !== "cash" || cashRoom > 0);
   const [mode, setMode] = useState<PayMode>((v.mode as PayMode) || (remaining <= cashRoom ? "cash" : "upi"));
   const bank = mode === "imps" || mode === "neft" || mode === "rtgs";
   const inr = (n: number) => "Rs " + n.toLocaleString("en-IN");

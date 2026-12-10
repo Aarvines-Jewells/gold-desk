@@ -21,7 +21,9 @@ export const FLAGS = {
 } as const;
 export type Flag = keyof typeof FLAGS;
 
-export const PAY_MODES = { cash: "Cash", upi: "UPI", imps: "IMPS", neft: "NEFT", rtgs: "RTGS" } as const;
+export const PAY_MODES = { cash: "Cash", upi: "UPI", imps: "IMPS", neft: "NEFT", rtgs: "RTGS", exchange: "Exchange invoice" } as const;
+/** The ways money is paid out by hand. "exchange" is only ever recorded by an exchange invoice. */
+export const MANUAL_MODES = ["cash", "upi", "imps", "neft", "rtgs"] as const;
 export type PayMode = keyof typeof PAY_MODES;
 
 const PAN = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -138,7 +140,7 @@ export type PayInput = {
 
 /** The first problem with a payment as typed, or null. Limits that need the database are checked separately. */
 export function paymentProblem(p: PayInput, remaining: number): string | null {
-  if (!(p.mode in PAY_MODES)) return "Choose how the money is paid.";
+  if (!(MANUAL_MODES as readonly string[]).includes(p.mode)) return "Choose how the money is paid.";
   if (!Number.isInteger(p.amount) || p.amount <= 0) return "Enter the amount in whole rupees.";
   if (p.amount > remaining) return `Only Rs ${remaining.toLocaleString("en-IN")} is left to pay on this ticket.`;
   if (p.mode === "cash") return null;

@@ -61,6 +61,31 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             <input className="input" id="pmlaCash" name="pmlaCash" type="number" min="0" step="1" defaultValue={brand.pmlaCash} required />
             <p className="mt-1 text-xs text-stone-500">A warning is raised when total cash to one customer reaches this.</p>
           </div>
+          <h3 className="mt-2 font-semibold sm:col-span-2">GST invoices</h3>
+          <div>
+            <label className="label" htmlFor="gstRate">GST rate on sales (%)</label>
+            <input className="input" id="gstRate" name="gstRate" type="number" min="0" max="28" step="0.01" defaultValue={brand.gstRate} required />
+          </div>
+          <div>
+            <label className="label" htmlFor="invoicePrefix">Invoice number prefix</label>
+            <input className="input uppercase" id="invoicePrefix" name="invoicePrefix" defaultValue={brand.invoicePrefix} maxLength={6} required />
+            <p className="mt-1 text-xs text-stone-500">Numbers run as {brand.invoicePrefix}/26-27/0001 and restart each April.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="hsnBullion">HSN for melted gold sold to a refiner</label>
+            <input className="input" id="hsnBullion" name="hsnBullion" inputMode="numeric" defaultValue={brand.hsnBullion} maxLength={8} required />
+          </div>
+          <div>
+            <label className="label" htmlFor="hsnJewellery">HSN for new jewellery</label>
+            <input className="input" id="hsnJewellery" name="hsnJewellery" inputMode="numeric" defaultValue={brand.hsnJewellery} maxLength={8} required />
+          </div>
+          <label className="flex items-start gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" name="gstConfirmed" defaultChecked={brand.gstConfirmed} className="mt-1 size-4" />
+            <span>
+              My CA has confirmed the GST treatment: no GST on buying old gold from an individual, {brand.gstRate}% on the full value when melted gold is sold,
+              and {brand.gstRate}% on the full value of new jewellery in an exchange with the old gold taken off afterwards. Invoices cannot be issued until this is ticked.
+            </span>
+          </label>
           <div className="sm:col-span-2"><button className="btn">Save</button></div>
         </form>
       </section>

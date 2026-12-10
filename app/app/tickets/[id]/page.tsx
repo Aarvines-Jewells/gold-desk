@@ -1,8 +1,11 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { acceptEstimate, approveVariance, declineTicket, reviewFlags, saveFlags, signTicket, updateCustomer } from "@/app/actions";
 import { CustomerFields } from "@/components/CustomerFields";
 import { CustodyCard } from "@/components/CustodyCard";
+import { DisputeCard } from "@/components/DisputeCard";
+import { ExchangeCard } from "@/components/ExchangeCard";
 import { ItemForm } from "@/components/ItemForm";
 import { ItemsBlock } from "@/components/ItemsBlock";
 import { KycCard } from "@/components/KycCard";
@@ -16,11 +19,12 @@ import {
   cashPaid, earlierKyc, getBrand, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames, latestSnapshot,
   listDevices, otherTicketsForPhone, snapshotById, type Item,
 } from "@/lib/data";
+import { getDisputes, invoicesFor, lotOfTicket } from "@/lib/books-data";
 import { query } from "@/lib/db";
 import { inr, inr2, when } from "@/lib/format";
 import { averagePurity, changePercent, stageTotals } from "@/lib/melt";
 import { quoteItem, type ItemQuote, type RateConfig } from "@/lib/pricing";
-import { FLAGS, fineDropPercent, kycMissing, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
+import { FLAGS, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
 
 const STATUS_TEXT = {
   draft: "draft",
@@ -57,6 +61,14 @@ export default async function TicketPage({
     listDevices(),
     ticket.estimate_at !== null ? getCustody(ticket.id) : [],
   ]);
+  const [disputes, exchanges, inLot] = await Promise.all([
+    melted ? getDisputes(ticket.id) : [],
+    status === "signed" ? invoicesFor({ ticketId: ticket.id }) : [],
+    status === "signed" && senior ? lotOfTicket(ticket.id) : null,
+  ]);
+  const disputeOpen = disputes.some((d) => d.resolution === null);
+  const h = await headers();
+  const origin = process.env.APP_URL?.replace(/\/$/, "") || `${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`;
   const today = todayIST();
   const activeScales = devices.filter((d) => d.kind === "scale" && d.active);
   const usableScales = activeScales.filter((d) => scaleUsable(d, today));
@@ -91,6 +103,7 @@ export default async function TicketPage({
     kyc, total: finalTotal, panGate: brand.panGate, flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
     melt: status === "melting" ? { dropPercent: drop, threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null } : undefined,
   });
+  if (disputeOpen) blockers.push("A dispute is open. The owner or a manager must close it first.");
   const blockerNote = (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
       <p className="font-semibold">The customer cannot sign yet:</p>
@@ -109,7 +122,20 @@ export default async function TicketPage({
             {ticket.customer_name} · {ticket.phone} · {ticket.visit_type === "doorstep" ? `Doorstep: ${ticket.address}` : "At the shop"} · {when(ticket.created_at)}
           </p>
         </div>
-        {status === "signed" && <a className="btn" href={`/app/tickets/${ticket.id}/slip`} target="_blank">Open voucher (PDF)</a>}
+        {status === "signed" && (
+          <div className="flex flex-wrap gap-2">
+            <a className="btn" href={`/app/tickets/${ticket.id}/slip`} target="_blank">Open voucher (PDF)</a>
+            {ticket.verify_code && (
+              <a
+                className="btn-ghost" target="_blank" rel="noreferrer"
+                href={`https://wa.me/91${phoneKey(ticket.phone)}?text=${encodeURIComponent(
+                  `${brand.brandName}: we bought your gold on ticket ${ticket.number} for ${inr(ticket.total ?? 0)}. Check this record any time: ${origin}/v/${ticket.verify_code}`)}`}
+              >
+                Send receipt on WhatsApp
+              </a>
+            )}
+          </div>
+        )}
       </div>
 
       {samePhone > 0 && (
@@ -196,6 +222,14 @@ export default async function TicketPage({
       </section>
 
       {melted && <CustodyCard ticketId={ticket.id} events={custody} canAdd={canWrite && status !== "void"} />}
+
+      {melted && (
+        <DisputeCard
+          ticketId={ticket.id} disputes={disputes} senior={senior} isOwner={user.role === "owner"} today={today} phone={brand.phone}
+          canOpen={senior && ((status === "melting" && meltItems.length > 0) || (status === "signed" && ticket.paid < (ticket.total ?? 0)))}
+          canRenegotiate={status === "melting"}
+        />
+      )}
 
       {melted && (
         <section className="card mb-4">
@@ -350,11 +384,30 @@ export default async function TicketPage({
               )}
             </>
           )}
-          <form action={declineTicket} className="mt-4 border-t border-stone-200 pt-3">
-            <input type="hidden" name="ticket_id" value={ticket.id} />
-            <p className="mb-2 text-sm text-stone-600">If the customer does not accept, the melted gold goes back to them and the ticket is closed.</p>
-            <SubmitButton className="btn-ghost" pendingText="Saving…">Customer declined the final payout</SubmitButton>
-          </form>
+          {meltItems.length === 0 ? (
+            <form action={declineTicket} className="mt-4 border-t border-stone-200 pt-3">
+              <input type="hidden" name="ticket_id" value={ticket.id} />
+              <p className="mb-2 text-sm text-stone-600">If the customer changes their mind before melting, the items go back to them and the ticket is closed.</p>
+              <SubmitButton className="btn-ghost" pendingText="Saving…">Customer withdrew before melting</SubmitButton>
+            </form>
+          ) : (
+            <details className="mt-4 border-t border-stone-200 pt-3" id="refuse">
+              <summary className="cursor-pointer text-sm font-semibold text-stone-700">Customer refused the final payout</summary>
+              <form action={declineTicket} className="mt-3 space-y-3">
+                <input type="hidden" name="ticket_id" value={ticket.id} />
+                <p className="text-sm text-stone-600">
+                  The melted gold, {fin.weight.toFixed(3)} g, goes back to the customer and the ticket is closed. The customer signs below for what they received.
+                </p>
+                <div><label className="label" htmlFor="refuse_reason">Why the customer refused</label><input className="input" id="refuse_reason" name="reason" required minLength={5} maxLength={300} /></div>
+                <label className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" name="declaration" required className="mt-1 size-4" />
+                  <span>I have received my melted gold, {fin.weight.toFixed(3)} g, back from {brand.brandName}, and no money was paid to me.</span>
+                </label>
+                <SignaturePad />
+                <SubmitButton className="btn-ghost" pendingText="Saving…">Hand the gold back and close the ticket</SubmitButton>
+              </form>
+            </details>
+          )}
         </section>
       )}
 
@@ -377,6 +430,32 @@ export default async function TicketPage({
               </figure>
             )}
           </div>
+        </section>
+      )}
+
+      {status === "signed" && (
+        <ExchangeCard
+          ticketId={ticket.id} invoices={exchanges} owed={(ticket.total ?? 0) - ticket.paid} canIssue={senior} isOwner={user.role === "owner"} gstRate={brand.gstRate}
+          ready={!kycDone ? "Complete the customer's KYC before issuing an exchange invoice."
+            : disputeOpen ? "Close the dispute before issuing an exchange invoice."
+            : !brand.gstin || !brand.gstConfirmed ? "To set old gold against new jewellery, the owner adds the GSTIN and switches on GST invoices in Settings."
+            : null}
+        />
+      )}
+
+      {inLot && (
+        <section className="card mb-4 text-sm" id="lot">
+          <h2 className="mb-1 font-semibold">Where the gold went</h2>
+          <p>
+            In <Link className="font-semibold text-amber-800 underline" href={`/app/lots/${inLot.lot.id}`}>{inLot.lot.number}</Link>
+            {inLot.lot.status === "open" ? ", not sent yet." : ` to ${inLot.lot.dispatch_to}, sent ${inLot.lot.dispatch_date}${inLot.lot.status === "settled" ? `, paid ${inLot.lot.payment_date}.` : ", payment awaited."}`}
+          </p>
+          {user.role === "owner" && inLot.pnl && (
+            <p className="mt-1">
+              Owner only: sold for {inr2(inLot.pnl.proceeds)}, less payout {inr(inLot.pnl.payout)} and costs {inr2(inLot.pnl.costs)}:{" "}
+              <span className="font-semibold">realised {inLot.pnl.pnl >= 0 ? "profit" : "loss"} {inr2(Math.abs(inLot.pnl.pnl))}</span>
+            </p>
+          )}
         </section>
       )}
 

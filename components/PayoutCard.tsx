@@ -37,7 +37,7 @@ export function PayoutCard({
                 <span className={`font-semibold ${p.reversed_at ? "line-through" : ""}`}>{inr(p.amount)} by {PAY_MODES[p.mode]}</span>
                 <span className="text-xs text-stone-500">{when(p.paid_at)} · {p.paid_by_name}</span>
               </div>
-              {p.mode !== "cash" && <p className="break-words">To {to(p)} · ref {p.utr}</p>}
+              {p.mode === "exchange" ? <p className="break-words">Set against new jewellery on invoice {p.utr}</p> : p.mode !== "cash" && <p className="break-words">To {to(p)} · ref {p.utr}</p>}
               {p.exception_reason && <p className="text-amber-900">Owner allowed an account in another name: {p.exception_reason}</p>}
               {p.reversed_at && <p>Reversed {when(p.reversed_at)}: {p.reverse_reason}</p>}
               {isOwner && !p.reversed_at && (

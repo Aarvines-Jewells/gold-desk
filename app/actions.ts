@@ -8,6 +8,7 @@ import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
 import { DEFAULT_BRAND, getBrand, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
 import { quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
 import { FLAGS, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable } from "@/lib/rules";
@@ -99,6 +100,10 @@ export async function saveBrand(form: FormData) {
   if (!(n("varianceLimit") >= 0 && n("varianceLimit") <= 100)) fail("/app/settings", "The melt loss limit is a percentage between 0 and 100.");
   if (!(n("weighSpread") >= 0 && n("weighSpread") <= 5)) fail("/app/settings", "The weighing difference allowed is in grams, between 0 and 5.");
   if (!(n("readingSpread") >= 0 && n("readingSpread") <= 100)) fail("/app/settings", "The reading difference is in percentage points, between 0 and 100.");
+  if (!(n("gstRate") >= 0 && n("gstRate") <= 28)) fail("/app/settings", "The GST rate is a percentage between 0 and 28.");
+  if (!/^[0-9]{4,8}$/.test(s("hsnBullion", 8)) || !/^[0-9]{4,8}$/.test(s("hsnJewellery", 8))) fail("/app/settings", "An HSN code is 4 to 8 digits.");
+  if (!/^[A-Za-z0-9]{1,6}$/.test(s("invoicePrefix", 6))) fail("/app/settings", "The invoice prefix is 1 to 6 letters or digits.");
+  if (form.get("gstConfirmed") === "on" && !gstin) fail("/app/settings", "Enter the business GSTIN before switching on GST invoices.");
   const value: Brand = {
     brandName: s("brandName", 60),
     legalName: s("legalName", 80) || DEFAULT_BRAND.legalName,
@@ -111,6 +116,11 @@ export async function saveBrand(form: FormData) {
     varianceLimit: Math.round(n("varianceLimit") * 100) / 100,
     weighSpread: Math.round(n("weighSpread") * 1000) / 1000,
     readingSpread: Math.round(n("readingSpread") * 100) / 100,
+    gstRate: Math.round(n("gstRate") * 100) / 100,
+    hsnBullion: s("hsnBullion", 8),
+    hsnJewellery: s("hsnJewellery", 8),
+    invoicePrefix: s("invoicePrefix", 6).toUpperCase(),
+    gstConfirmed: form.get("gstConfirmed") === "on",
   };
   const before = await getBrand();
   const changed = (Object.keys(value) as (keyof Brand)[])
@@ -386,6 +396,7 @@ async function mustBeClearToSign(ticket: Ticket, path: string, total: number, al
       : undefined,
   });
   if (blockers.length > 0) fail(path, blockers[0]);
+  if (await hasOpenDispute(ticket.id)) fail(path, "A dispute is open on this ticket. The owner or a manager must close it before the customer signs.");
 }
 
 /**
@@ -450,13 +461,32 @@ export async function declineTicket(form: FormData) {
   const melt = ticket.status === "melting";
   const snap = melt ? await snapshotById(ticket.snapshot_id!) : await latestSnapshot();
   const items = (await getItems(ticket.id)).filter((it) => it.stage === (melt ? "melt" : "quote"));
+  // Melted gold cannot simply walk out: the customer signs for what was handed back.
+  const handBack = melt && items.length > 0;
+  const signature = handBack ? readSignature(form, path) : null;
+  const reason = String(form.get("reason") ?? "").trim().slice(0, 300);
+  if (handBack && reason.length < 5) fail(path, "Write why the customer refused the final payout.");
+  const weight = items.reduce((s, it) => s + it.net_weight, 0);
   // Keep the offer the customer walked away from, so lost deals can be reviewed.
   await tx(async (q) => {
+    if (handBack) {
+      const [open] = await q<{ id: number }>("select id from disputes where ticket_id = $1 and resolution is null", [ticket.id]);
+      if (open) {
+        await q("update disputes set resolution = 'returned', resolution_note = $1, return_signature = $2, resolved_by = $3, resolved_at = now() where id = $4",
+          [reason, signature, user.id, open.id]);
+      } else {
+        await q(
+          `insert into disputes (ticket_id, type, reason, resolution, resolution_note, return_signature, opened_by, resolved_by, resolved_at)
+           values ($1,'refused_after_melt',$2,'returned',$2,$3,$4,$4,now())`, [ticket.id, reason, signature, user.id]);
+      }
+      await q("insert into custody_events (ticket_id, type, note, user_id) values ($1,'returned',$2,$3)",
+        [ticket.id, `Melted gold, ${weight.toFixed(3)} g, handed back to the customer, who signed for it`, user.id]);
+    }
     const total = snap ? await freezeQuotes(q, snap.config, items) : null;
     await logEvent(
       q, ticket.id, user.id,
       melt ? "Customer declined the final payout" : "Customer declined the quote",
-      total === null ? "" : `Offer was Rs ${total.toLocaleString("en-IN")}${melt ? ". Melted gold returned to the customer." : ""}`,
+      total === null ? "" : `Offer was Rs ${total.toLocaleString("en-IN")}${handBack ? `. ${weight.toFixed(3)} g of melted gold returned; the customer signed for it. Reason: ${reason}` : melt ? ". Gold returned to the customer." : ""}`,
     );
     await q("update tickets set status = 'declined', snapshot_id = $1, total = $2 where id = $3", [snap?.id ?? null, total, ticket.id]);
   });
