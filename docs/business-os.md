@@ -217,7 +217,9 @@ The owner sets the thresholds under Settings. The defaults are a shop choice, no
 
 ### Holding period
 
-Before melting, and before a ticket can join a refiner lot, the app waits a number of days. The default is 7. The owner can set 0 to 15. The screen says this is a shop setting, not a law. Only the owner can shorten it, and the reason is written to the audit log. "Melt first" still means XRF and a quote now; the melt itself waits. "Buy as it is" still pays on the counter test. Tickets that were signed before this setting existed are not back-dated onto a hold, so gold already bought can still be lotted.
+Ordinary, unflagged purchases are melted the same day, in front of the customer, and the gold can join a refiner lot straight away. A flagged ticket waits before melting and before a lot. Flagged means a velocity or repeat-seller rule, cash just under the cap, many small pieces, a fuzzy identity match, a match on the police hold list, or a red flag ticked by staff. The quote and the purchase can still go ahead after a manager reviews them. The wait is `holdDays`, default 7, a shop setting rather than a law. Only the owner can cut it short, and the reason is written to the audit log. Settings has `holdAll`, off by default, which puts the wait back on every ticket.
+
+The counter sees "Melt not available today, manager review". The voucher and the customer never see the flag or the reason. A flag added after the gold has already been melted is written to the audit log and does not start a new wait. Tickets that were given a wait date while unflagged are treated as ready: the date is ignored rather than deleted.
 
 ### Police
 

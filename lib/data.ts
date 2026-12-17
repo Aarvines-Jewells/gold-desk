@@ -85,10 +85,9 @@ export async function getBrand(): Promise<Brand> {
   return { ...DEFAULT_BRAND, ...(row?.value ?? {}) };
 }
 
-export async function getCompliance(): Promise<ComplianceSettings> {
-  const [row] = await query<{ value: Partial<ComplianceSettings> }>("select value from settings where key = 'compliance'");
-  const saved = row?.value ?? {};
-  return { ...DEFAULT_COMPLIANCE, ...saved };
+export async function getCompliance(q: Query = query): Promise<ComplianceSettings> {
+  const [row] = await q<{ value: Partial<ComplianceSettings> }>("select value from settings where key = 'compliance'");
+  return { ...DEFAULT_COMPLIANCE, ...(row?.value ?? {}) };
 }
 
 export type Ticket = {
@@ -390,8 +389,8 @@ export async function listHolds(): Promise<Hold[]> {
  * The first active hold that matches this person. Phone, ID and account are exact after normalisation.
  * A name matches when the same words appear, so a reordered name is still caught. Date of birth is not on the hold list.
  */
-export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string; name?: string; address?: string }): Promise<Hold | null> {
-  const holds = await query<Hold>("select h.*, null as added_by_name from hold_list h where h.active");
+export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string; name?: string; address?: string }, q: Query = query): Promise<Hold | null> {
+  const holds = await q<Hold>("select h.*, null as added_by_name from hold_list h where h.active");
   for (const h of holds) {
     const why = identityMatch(
       { phone: d.phone, idNumber: d.idNumber, account: d.accountNo, name: d.name, address: d.address },

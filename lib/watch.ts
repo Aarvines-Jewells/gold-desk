@@ -1,8 +1,9 @@
 import "server-only";
 import type { Query } from "./db";
 import {
-  assessVelocity, identityMatch, type ComplianceSettings, type PersonKeys, type VelocityFlag, type Visit,
+  assessVelocity, hasFuzzyMatch, identityMatch, needsCustodyHold, type ComplianceSettings, type PersonKeys, type VelocityFlag, type Visit,
 } from "./compliance-rules";
+import { holdMatch } from "./data";
 import { phoneKey, todayIST } from "./rules";
 
 type Row = {
@@ -91,6 +92,25 @@ export function selfKeys(ticket: { phone: string; customer_name: string; address
     aadhaarLast4: kyc?.aadhaar_last4 ?? undefined,
     photoHash: photo ?? undefined,
   };
+}
+
+export async function custodyRisk(
+  q: Query,
+  ticket: { id: number; phone: string; customer_name: string; address: string | null; flags: string[] },
+  kyc: { legal_name: string; dob: string; address: string; id_number: string; id_type: string; aadhaar_last4: string | null } | null,
+  pieces: { gross: number }[],
+  policy: ComplianceSettings,
+  cashCap: number,
+): Promise<{ flagged: boolean; velocity: boolean; fuzzy: boolean; policeHold: boolean }> {
+  const self = selfKeys(ticket, kyc);
+  const [velocity, linked, police] = await Promise.all([
+    velocityForTicket(q, ticket.id, self, pieces, policy, cashCap),
+    linkedVisits(q, self, ticket.id, policy),
+    holdMatch({ phone: ticket.phone, idNumber: kyc?.id_number, name: kyc?.legal_name || ticket.customer_name, address: kyc?.address || ticket.address || undefined }, q),
+  ]);
+  const fuzzy = linked.tickets.some((t) => hasFuzzyMatch(t.why.split(", ")));
+  const flagged = needsCustodyHold({ staffFlags: ticket.flags, velocity: velocity.needsReview, fuzzy, policeHold: police !== null });
+  return { flagged, velocity: velocity.needsReview, fuzzy, policeHold: police !== null };
 }
 
 export type HoldHit = { id: number; number: string; status: string; lot_status: string | null; why: string };

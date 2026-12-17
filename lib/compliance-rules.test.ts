@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_COMPLIANCE, addDays, addressScore, assessVelocity, holdActive, identityMatch, nameScore, type Visit,
+  DEFAULT_COMPLIANCE, MELT_WAIT_MESSAGE, addDays, addressScore, assessVelocity, custodyWait, hasFuzzyMatch, holdActive, identityMatch, nameScore, needsCustodyHold, type Visit,
 } from "./compliance-rules.ts";
 
 const today = "2026-12-17";
@@ -39,6 +39,51 @@ test("many small pieces are flagged on their own", () => {
     10000,
   );
   assert.equal(result.flags[0].code, "smallPieces");
+});
+
+test("an unflagged ticket can melt the same day, even if an old wait date is stored", () => {
+  const wait = custodyWait({ today, until: "2026-12-24", holdAll: false, flagged: false, overridden: false, alreadyMelted: false });
+  assert.equal(wait.blockMelt, false);
+  assert.equal(wait.blockLot, false);
+  assert.equal(MELT_WAIT_MESSAGE.includes("manager review"), true);
+  assert.equal(/flag|stolen|structur/i.test(MELT_WAIT_MESSAGE), false);
+});
+
+test("a flagged ticket is blocked until holdDays, and the owner override lifts it", () => {
+  const until = addDays(today, DEFAULT_COMPLIANCE.holdDays);
+  const held = custodyWait({ today, until, holdAll: false, flagged: true, overridden: false, alreadyMelted: false });
+  assert.equal(held.blockMelt, true);
+  assert.equal(held.blockLot, true);
+  const done = custodyWait({ today: until, until, holdAll: false, flagged: true, overridden: false, alreadyMelted: false });
+  assert.equal(done.blockMelt, false);
+  assert.equal(done.blockLot, false);
+  const lifted = custodyWait({ today, until, holdAll: false, flagged: true, overridden: true, alreadyMelted: false });
+  assert.equal(lifted.blockMelt, false);
+  assert.equal(lifted.blockLot, false);
+});
+
+test("holdAll on blocks an unflagged ticket", () => {
+  const wait = custodyWait({ today, until: addDays(today, 7), holdAll: true, flagged: false, overridden: false, alreadyMelted: false });
+  assert.equal(wait.blockMelt, true);
+  assert.equal(wait.blockLot, true);
+});
+
+test("a flag after the gold is melted does not start a wait", () => {
+  const wait = custodyWait({ today, until: null, holdAll: false, flagged: true, overridden: false, alreadyMelted: true });
+  assert.equal(wait.logAfterMelt, true);
+  assert.equal(wait.blockMelt, false);
+  assert.equal(wait.blockLot, false);
+});
+
+test("staff flags, velocity, a fuzzy match and a police hold each count", () => {
+  assert.equal(needsCustodyHold({ staffFlags: [], velocity: false, fuzzy: false, policeHold: false }), false);
+  assert.equal(needsCustodyHold({ staffFlags: ["hurry"], velocity: false, fuzzy: false, policeHold: false }), true);
+  assert.equal(needsCustodyHold({ staffFlags: [], velocity: true, fuzzy: false, policeHold: false }), true);
+  assert.equal(needsCustodyHold({ staffFlags: [], velocity: false, fuzzy: true, policeHold: false }), true);
+  assert.equal(needsCustodyHold({ staffFlags: [], velocity: false, fuzzy: false, policeHold: true }), true);
+  assert.equal(hasFuzzyMatch(["phone"]), false);
+  assert.equal(hasFuzzyMatch(["phone", "pan"]), true);
+  assert.equal(hasFuzzyMatch(["name-dob"]), true);
 });
 
 test("the holding period is a date, and an override lifts it", () => {

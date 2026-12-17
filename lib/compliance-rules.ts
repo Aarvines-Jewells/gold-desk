@@ -1,8 +1,10 @@
 /** Stolen-gold controls that do not need the database: identity, velocity, and the holding period. */
 
 export type ComplianceSettings = {
-  /** Days to wait before melting, and again before a refiner lot. A shop setting, not a statute. 0 switches it off. */
+  /** Days a flagged ticket waits before melting and before a refiner lot. A shop setting, not a statute. 0 switches it off. */
   holdDays: number;
+  /** When on, every ticket waits. When off, only flagged tickets wait. */
+  holdAll: boolean;
   /** Flag when signed sales in 30 days reach this number, including the one being signed. */
   sales30: number;
   /** Flag when signed sales in 90 days reach this number. */
@@ -27,6 +29,7 @@ export type ComplianceSettings = {
 
 export const DEFAULT_COMPLIANCE: ComplianceSettings = {
   holdDays: 7,
+  holdAll: false,
   sales30: 2,
   sales90: 3,
   cashDays7: 2,
@@ -69,10 +72,46 @@ export function addDays(iso: string, days: number): string {
   return new Date(t).toISOString().slice(0, 10);
 }
 
-/** True when a hold is still running. An owner override lifts it. */
+/** True when a stored end date is still in the future. An owner override lifts it. */
 export function holdActive(today: string, until: string | null, overridden: boolean): boolean {
   if (overridden || !until) return false;
   return until.slice(0, 10) > today.slice(0, 10);
+}
+
+/** Shown at the counter. It names neither the flag nor the reason. */
+export const MELT_WAIT_MESSAGE = "Melt not available today, manager review.";
+
+const FUZZY_REASONS = new Set<MatchReason>(["id", "pan", "account", "upi", "aadhaar-name", "name-dob", "address", "photo"]);
+
+/** A match that is not just the same phone number. Repeat visits on one phone are covered by the velocity rules. */
+export function hasFuzzyMatch(reasons: readonly string[]): boolean {
+  return reasons.some((r) => FUZZY_REASONS.has(r as MatchReason));
+}
+
+/** Whether this ticket is one the holding period applies to, before the holdAll switch. */
+export function needsCustodyHold(p: { staffFlags: readonly string[]; velocity: boolean; fuzzy: boolean; policeHold: boolean }): boolean {
+  return p.staffFlags.length > 0 || p.velocity || p.fuzzy || p.policeHold;
+}
+
+/**
+ * Unflagged tickets melt and join a lot the same day, even if an older row still has a wait date stored.
+ * Flagged tickets, and every ticket when holdAll is on, wait until the stored date. A missing date means
+ * the clock has not been written yet, so the wait still applies. A flag that arrives after the gold was
+ * melted does not start a new wait.
+ */
+export function custodyWait(p: {
+  today: string;
+  until: string | null;
+  holdAll: boolean;
+  flagged: boolean;
+  overridden: boolean;
+  alreadyMelted: boolean;
+}): { blockMelt: boolean; blockLot: boolean; logAfterMelt: boolean } {
+  if (p.overridden) return { blockMelt: false, blockLot: false, logAfterMelt: false };
+  if (!p.holdAll && !p.flagged) return { blockMelt: false, blockLot: false, logAfterMelt: false };
+  if (p.alreadyMelted && !p.until) return { blockMelt: false, blockLot: false, logAfterMelt: true };
+  const clock = p.until == null || holdActive(p.today, p.until, false);
+  return { blockMelt: clock && !p.alreadyMelted, blockLot: clock, logAfterMelt: false };
 }
 
 export type PersonKeys = {
