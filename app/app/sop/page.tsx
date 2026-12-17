@@ -15,6 +15,8 @@ export default async function SopPage() {
           <li>The photo on the ID must be this person. A different name on the bank account stops the payout.</li>
           <li>Under 18, or someone outside pressing them: do not buy.</li>
           <li>Cash only, and they refuse a bank payout in their own name: offer the bank payout or decline.</li>
+          <li>Ordinary purchases are melted the same day, in front of the customer.</li>
+          <li>If the screen says melt is not available today, call the manager. Do not tell the seller why.</li>
           <li>Say nothing accusatory. Tick the red flags. Note the time for the CCTV. The owner decides whether to call the police.</li>
         </ul>
       </section>

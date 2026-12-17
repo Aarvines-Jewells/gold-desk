@@ -27,10 +27,14 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <Notice error={error} saved={saved} />
       <section className="card mb-4">
         <h2 className="mb-1 font-semibold">Stolen-gold checks</h2>
-        <p className="mb-3 text-xs text-stone-500">The holding period is a shop setting, not a law. Ask your lawyer before you change it. Retention years are for your CA to confirm. Aadhaar is never stored beyond the last 4 digits.</p>
+        <p className="mb-3 text-xs text-stone-500">Ordinary purchases are melted the same day. A flagged ticket waits before melting and before a refiner lot. That wait is a shop setting, not a law. Retention years are for your CA to confirm. Aadhaar is never stored beyond the last 4 digits.</p>
         <form action={saveCompliance} className="grid gap-3 sm:grid-cols-2">
+          <label className="flex items-start gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" name="holdAll" className="mt-1 size-4" defaultChecked={policy.holdAll} />
+            <span>Hold every ticket, not only flagged ones. Leave this off for same-day melting.</span>
+          </label>
           {([
-            ["holdDays", "Days to wait before melt and before a refiner lot", policy.holdDays],
+            ["holdDays", "Days a flagged ticket waits before melt and before a refiner lot", policy.holdDays],
             ["sales30", "Sales in 30 days that force a review", policy.sales30],
             ["sales90", "Sales in 90 days that force a review", policy.sales90],
             ["cashDays7", "Cash days in 7 days that force a review", policy.cashDays7],

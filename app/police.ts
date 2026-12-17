@@ -42,6 +42,7 @@ export async function saveCompliance(form: FormData) {
   const next: ComplianceSettings = {
     ...DEFAULT_COMPLIANCE,
     holdDays: Number(form.get("holdDays")),
+    holdAll: form.get("holdAll") === "on",
     sales30: Number(form.get("sales30")),
     sales90: Number(form.get("sales90")),
     cashDays7: Number(form.get("cashDays7")),
@@ -61,7 +62,7 @@ export async function saveCompliance(form: FormData) {
      on conflict (key) do update set value = excluded.value`,
     [JSON.stringify(next)],
   );
-  await audit(owner.id, "Compliance settings saved", `Hold ${next.holdDays} days (a shop setting, not a law). Repeat at ${next.sales30} sales in 30 days. Books ${next.booksYears} years, PMLA-style records ${next.pmlaYears} years.`);
+  await audit(owner.id, "Compliance settings saved", `Flagged tickets wait ${next.holdDays} days. Hold every ticket: ${next.holdAll ? "on" : "off"}. Repeat at ${next.sales30} sales in 30 days. Books ${next.booksYears} years, PMLA-style records ${next.pmlaYears} years.`);
   revalidatePath("/app/settings");
   redirect("/app/settings?saved=1");
 }

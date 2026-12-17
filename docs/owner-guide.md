@@ -74,7 +74,7 @@ Leave them empty and the app still runs. It writes a log line instead of sending
 
 ## Stolen gold
 
-Open **Settings** and look at **Stolen-gold checks**. The wait before melting, and before gold can join a refiner lot, defaults to 7 days. That number is your setting, not a law. Only you can shorten it, and you must write why. The reason is kept in the audit log.
+Open **Settings** and look at **Stolen-gold checks**. An ordinary seller is melted the same day, in front of them, and that gold can go into a lot straight away. A flagged ticket waits before melting and before a lot. The wait defaults to 7 days. That number is your setting, not a law. Only you can shorten it, and you must write why. The reason is kept in the audit log. "Hold every ticket" is off. Turn it on only if you want the wait on every purchase again. The counter is told that melt is not available today. It is not told why, and the customer's voucher is not told either.
 
 A seller who comes back often, pays cash just under Rs 10,000 on more than one day, or brings many tiny pieces is stopped from taking cash. A manager writes what they checked, then you pay their own bank account or you decline. The customer voucher does not say that this happened.
 
@@ -86,7 +86,7 @@ A seller who comes back often, pays cash just under Rs 10,000 on more than one d
 
 ### At the counter
 
-Stop and call the manager if the seller will not say where the gold came from, is in a hurry, or does not care about the price. Look for a snapped clasp, fresh cuts, stones just removed, new tags, or a recent hallmark with no bill. Many small pieces, a return inside 30 days, or a question about how much cash they can take is recorded by the app. Do not help them stay under Rs 10,000. The photo on the ID must be this person. A different name on the bank account stops the payout. Under 18, or someone outside pressing them: do not buy. If they want cash only and refuse a bank payout in their own name, offer the bank payout or decline. Say nothing accusatory. Tick the red flags. Note the camera. You decide whether to call the police.
+Ordinary gold is melted the same day, in front of the seller. If the screen says melt is not available today, call the manager and do not explain why. Stop and call the manager if the seller will not say where the gold came from, is in a hurry, or does not care about the price. Look for a snapped clasp, fresh cuts, stones just removed, new tags, or a recent hallmark with no bill. Many small pieces, a return inside 30 days, or a question about how much cash they can take is recorded by the app. Do not help them stay under Rs 10,000. The photo on the ID must be this person. A different name on the bank account stops the payout. Under 18, or someone outside pressing them: do not buy. If they want cash only and refuse a bank payout in their own name, offer the bank payout or decline. Say nothing accusatory. Tick the red flags. Note the camera. You decide whether to call the police.
 
 ### When the police arrive
 

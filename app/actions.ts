@@ -13,9 +13,9 @@ import { financialYear, invoiceNumber } from "@/lib/books";
 import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
 import { configForFine, fineGrams, quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
-import { addDays, holdActive } from "@/lib/compliance-rules";
+import { MELT_WAIT_MESSAGE, addDays, custodyWait } from "@/lib/compliance-rules";
 import { FLAGS, densityOf, extraTestProblem, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type ExtraTests } from "@/lib/rules";
-import { velocityForTicket, selfKeys } from "@/lib/watch";
+import { custodyRisk, velocityForTicket, selfKeys } from "@/lib/watch";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 // ---------- login ----------
@@ -336,8 +336,24 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
   const [brand, devices, custody] = await Promise.all([getBrand(), listDevices(), melt ? getCustody(ticket.id) : []]);
   if (melt && !custody.some((c) => c.type === "sealed"))
     return back("Record the sealed bag number under Custody before entering a melt result.");
-  if (melt && holdActive(todayIST(), ticket.melt_hold_until ? new Date(ticket.melt_hold_until).toISOString() : null, ticket.hold_override_by !== null))
-    return back(`Melting is available from ${new Date(ticket.melt_hold_until!).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}. This wait is a shop setting, not a legal rule. Only the owner can shorten it, and they must write why.`);
+  if (melt) {
+    const gate = await holdFor(ticket, false);
+    if (gate.melted && gate.risk.flagged && !ticket.melt_hold_until && !ticket.lot_hold_until && ticket.hold_override_by == null) {
+      await audit(user.id, "Flag after melting", `${ticket.number}: noted. No holding period was started.`);
+    } else if (!gate.melted && gate.wait.blockMelt) {
+      if (!gate.until && gate.policy.holdDays > 0) {
+        const until = addDays(todayIST(), gate.policy.holdDays);
+        await query(
+          `update tickets set melt_hold_until = coalesce(melt_hold_until, now() + make_interval(days => $2)),
+                              lot_hold_until = coalesce(lot_hold_until, $3::date)
+            where id = $1 and hold_override_by is null`,
+          [ticket.id, gate.policy.holdDays, until],
+        );
+        await audit(user.id, "Melt wait started", `${ticket.number}: ${gate.policy.holdDays} days. Not shown on the voucher.`);
+      }
+      return back(MELT_WAIT_MESSAGE);
+    }
+  }
   const weighing = weighProblem(gross, second, brand.weighSpread);
   if (weighing) return back(weighing);
 
@@ -447,6 +463,22 @@ const bracketRates = (config: RateConfig, all: Item[]) =>
 const sumPayout = (config: RateConfig, items: Item[]) =>
   items.reduce((s, it) => s + quoteItem(config, { netWeight: it.net_weight, purity: it.purity }).payout, 0);
 
+const indiaDay = (v: Date | string | null) =>
+  v == null ? null : typeof v === "string" ? v.slice(0, 10) : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(v);
+
+/** Whether melt or a lot should wait. Dates stored on unflagged tickets are ignored. */
+async function holdFor(ticket: Ticket, alreadyMelted: boolean) {
+  const [policy, brand, kyc, items] = await Promise.all([getCompliance(), getBrand(), getKyc(ticket.id), getItems(ticket.id)]);
+  const pieces = items.filter((it) => it.stage === "quote").map((it) => ({ gross: it.gross_weight }));
+  const risk = await custodyRisk(query, ticket, kyc, pieces, policy, brand.cashLimit);
+  const until = indiaDay(alreadyMelted ? ticket.lot_hold_until : (ticket.melt_hold_until ?? ticket.lot_hold_until));
+  const wait = custodyWait({
+    today: todayIST(), until, holdAll: policy.holdAll, flagged: risk.flagged,
+    overridden: ticket.hold_override_by != null, alreadyMelted,
+  });
+  return { policy, risk, wait, until, melted: items.some((it) => it.stage === "melt") };
+}
+
 /** Stops a quote while a high-value item still lacks its density or cut test. */
 function mustPassExtraTests(path: string, config: RateConfig, items: Item[], threshold: number) {
   const problem = extraTestProblem(
@@ -501,7 +533,10 @@ export async function signTicket(form: FormData) {
     fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
   const store = ticket.store_id ? await getStore(ticket.store_id) : null;
   const prefix = !store || store.code === "GGN" ? "PV" : `${store.voucher_prefix}/${store.code}`;
-  const lotReady = addDays(todayIST(), (await getCompliance()).holdDays);
+  const gate = await holdFor(ticket, melt);
+  let lotReady: string | null = null;
+  if (gate.wait.blockLot) lotReady = gate.until ?? addDays(todayIST(), gate.policy.holdDays);
+  else if (gate.wait.logAfterMelt) await audit(user.id, "Flag after melting", `${ticket.number}: noted at signature. No holding period was started.`);
   await tx(async (q) => {
     await freezeQuotes(q, rates, items);
     await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", rupees(total));
@@ -545,17 +580,20 @@ export async function acceptEstimate(form: FormData) {
     fail(path, "The melting charge changed while this ticket was open. Review the terms and sign again.");
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "Rates changed while this ticket was open. Review the updated estimate and sign again.");
+  const gate = await holdFor(ticket, false);
+  const waitDays = gate.wait.blockMelt ? policy.holdDays : 0;
   await tx(async (q) => {
     await freezeQuotes(q, rates, items);
     await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}${brand.meltFee > 0 ? `. Melting charge of Rs ${brand.meltFee.toLocaleString("en-IN")} agreed if the final payout is refused` : ""}`);
     await q(
       `update tickets set status = 'melting', snapshot_id = $1, estimate_total = $2, estimate_signature = $3,
-              estimate_at = now(), melt_fee = $5, melt_hold_until = now() + make_interval(days => $6),
+              estimate_at = now(), melt_fee = $5,
+              melt_hold_until = case when $6::int > 0 then now() + make_interval(days => $6::int) else null end,
               cctv_at = coalesce(cctv_at, now()), cctv_camera = coalesce(nullif(cctv_camera, ''), 'counter')
         where id = $4 and status = 'draft'`,
-      [snap!.id, total, signature, ticket.id, brand.meltFee, policy.holdDays],
+      [snap!.id, total, signature, ticket.id, brand.meltFee, waitDays],
     );
-    await logEvent(q, ticket.id, user.id, "Holding period started", `Melting is available after ${policy.holdDays} days. This is a shop setting, not a legal rule.`);
+    if (waitDays > 0) await audit(user.id, "Melt wait started", `${ticket.number}: ${waitDays} days. Not shown on the voucher.`, q);
   });
   revalidatePath(path);
   redirect(path);
@@ -614,24 +652,37 @@ export async function declineTicket(form: FormData) {
 // ---------- red flags and approvals ----------
 
 export async function saveFlags(form: FormData) {
-  const { user, ticket, path } = await openTicket(form);
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
   const flags = Object.keys(FLAGS).filter((f) => form.get("flag_" + f) === "on");
   const note = String(form.get("flag_note") ?? "").trim().slice(0, 300);
   if (flags.length > 0 && note.length < 5) fail(path, "Describe what you noticed, so the reviewer knows what to check.");
+  const gate = await holdFor(ticket, false);
+  const days = flags.length > 0 && !gate.melted ? (await getCompliance()).holdDays : 0;
   await tx(async (q) => {
     // Changing the flags always sends the ticket back for review.
     await q("update tickets set flags = $1::text::jsonb, flag_note = $2, flags_reviewed_by = null, flags_review_note = null where id = $3", [
       JSON.stringify(flags), flags.length > 0 ? note : null, ticket.id,
     ]);
+    if (flags.length > 0 && gate.melted) {
+      await audit(user.id, "Flag after melting", `${ticket.number}: noted. No holding period was started.`, q);
+    } else if (days > 0 && ticket.hold_override_by == null) {
+      await q(
+        `update tickets set melt_hold_until = coalesce(melt_hold_until, now() + make_interval(days => $2)),
+                            lot_hold_until = coalesce(lot_hold_until, $3::date)
+          where id = $1`,
+        [ticket.id, days, addDays(todayIST(), days)],
+      );
+      await audit(user.id, "Melt wait started", `${ticket.number}: ${days} days. Not shown on the voucher.`, q);
+    }
     await logEvent(q, ticket.id, user.id, flags.length > 0 ? "Red flags recorded" : "Red flags cleared",
-      flags.length > 0 ? `${flags.map((f) => FLAGS[f as keyof typeof FLAGS]).join(", ")}. ${note}` : "");
+      flags.length > 0 ? note : "");
   });
   revalidatePath(path);
   redirect(path);
 }
 
 export async function reviewFlags(form: FormData) {
-  const { user, ticket, path } = await openTicket(form, ["draft"], SENIOR);
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"], SENIOR);
   const note = String(form.get("review_note") ?? "").trim().slice(0, 300);
   if (ticket.flags.length === 0) fail(path, "There are no red flags to review.");
   if (note.length < 5) fail(path, "Say what you checked before allowing this purchase.");

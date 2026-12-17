@@ -1,6 +1,10 @@
 import "server-only";
 import { allocate, type TicketPnl } from "./books";
+import { custodyWait } from "./compliance-rules";
+import { getCompliance } from "./data";
 import { query, type Query } from "./db";
+import { todayIST } from "./rules";
+import { custodyRisk } from "./watch";
 
 const FINE = `(select coalesce(sum((it.gross_weight - it.deduct_weight) * it.purity / 100), 0)::float8
                  from ticket_items it
@@ -9,19 +13,52 @@ const PAID = `(select coalesce(sum(p.amount), 0)::int from payments p where p.ti
 
 export type StockTicket = { id: number; number: string; customer_name: string; signed_at: Date; total: number; fine: number; store_id: number | null };
 
-/** Paid tickets whose gold is not in any lot yet. */
+type LotCandidate = StockTicket & {
+  phone: string; address: string | null; flags: string[] | null;
+  lot_hold_until: string | null; hold_override_by: number | null; melted: boolean;
+  legal_name: string | null; dob: string | null; kyc_address: string | null;
+  id_number: string | null; id_type: string | null; aadhaar_last4: string | null;
+};
+
+/**
+ * Paid tickets whose gold is not in any lot yet. A stored wait date only applies to a flagged ticket,
+ * or to every ticket when the owner has switched that on. Unflagged gold bought under the old wait is included.
+ */
 export async function ticketsForLot(q: Query = query, storeId: number | null = null): Promise<StockTicket[]> {
-  return q<StockTicket>(
-    `select t.id, t.number, t.customer_name, t.signed_at, t.total, t.store_id, ${FINE} as fine
+  const rows = await q<LotCandidate>(
+    `select t.id, t.number, t.customer_name, t.phone, t.address, t.signed_at, t.total, t.store_id, t.flags,
+            t.lot_hold_until::text, t.hold_override_by,
+            exists (select 1 from ticket_items it where it.ticket_id = t.id and it.stage = 'melt') as melted,
+            k.legal_name, to_char(k.dob, 'YYYY-MM-DD') as dob, k.address as kyc_address, k.id_number, k.id_type, k.aadhaar_last4,
+            ${FINE} as fine
        from tickets t
+       left join ticket_kyc k on k.ticket_id = t.id
       where t.status = 'signed' and ${PAID} >= t.total
         and t.seized_at is null and coalesce(t.legal_hold, false) = false
-        and (t.lot_hold_until is null or t.lot_hold_until <= (now() at time zone 'Asia/Kolkata')::date)
         and ($1::int is null or t.store_id = $1)
         and not exists (select 1 from lot_tickets lt where lt.ticket_id = t.id)
       order by t.signed_at`,
     [storeId],
   );
+  const [policy, brandRow] = await Promise.all([
+    getCompliance(q),
+    q<{ value: { cashLimit?: number } }>("select value from settings where key = 'brand'"),
+  ]);
+  const cashCap = brandRow[0]?.value?.cashLimit ?? 10000;
+  const today = todayIST();
+  const open: StockTicket[] = [];
+  for (const row of rows) {
+    const kyc = row.legal_name && row.dob && row.kyc_address && row.id_number && row.id_type
+      ? { legal_name: row.legal_name, dob: row.dob, address: row.kyc_address, id_number: row.id_number, id_type: row.id_type, aadhaar_last4: row.aadhaar_last4 }
+      : null;
+    const risk = await custodyRisk(q, { ...row, flags: row.flags ?? [] }, kyc, [], policy, cashCap);
+    const wait = custodyWait({
+      today, until: row.lot_hold_until, holdAll: policy.holdAll, flagged: risk.flagged,
+      overridden: row.hold_override_by != null, alreadyMelted: row.melted,
+    });
+    if (!wait.blockLot) open.push(row);
+  }
+  return open;
 }
 
 export type Stock = { unpaid: number; loose: number; open: number; dispatched: number; settled: number };

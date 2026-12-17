@@ -145,8 +145,8 @@ export function signBlockers(c: SignCheck): string[] {
   if (c.kyc && c.total > c.panGate && c.kyc.id_type === "form60" && !c.form97OnFile)
     out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")} and the customer has no PAN. Upload a photo of the signed Form 97 before they sign.`);
   if (c.sourceRequired && !c.goldSource) out.push("Record where the gold came from before the customer signs.");
-  if (c.flags.length > 0 && !c.flagsReviewed) out.push("Red flags were recorded. The owner or a manager must review them first.");
-  if (c.velocityReview) out.push("This seller matches a repeat or structuring rule. The owner or a manager must review it, and write why, before anyone signs.");
+  if (c.flags.length > 0 && !c.flagsReviewed) out.push("A manager must review this ticket before anyone signs.");
+  if (c.velocityReview) out.push("A manager must review this ticket, and write why, before anyone signs.");
   if (c.melt && c.melt.dropPercent > c.melt.threshold && !c.melt.approved)
     out.push(`Pure gold fell ${c.melt.dropPercent.toFixed(2)}% in the melt, above the ${c.melt.threshold}% limit. The owner or a manager must approve it first.`);
   return out;

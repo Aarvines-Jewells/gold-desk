@@ -17,7 +17,7 @@ import { SignaturePad } from "@/components/SignaturePad";
 import { SubmitButton } from "@/components/SubmitButton";
 import { CAN_PAY, CAN_WRITE_TICKETS, SENIOR, requireUser } from "@/lib/auth";
 import {
-  cashPaid, draftSnapshot, earlierKyc, getBrand, holdActive, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames,
+  cashPaid, draftSnapshot, earlierKyc, getBrand, holdActive, holdMatch, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames,
   listDevices, otherTicketsForPhone, snapshotById, type Item,
 } from "@/lib/data";
 import { getDisputes, invoicesFor, lotOfTicket } from "@/lib/books-data";
@@ -28,7 +28,7 @@ import { configForFine, fineGrams, hasSlabs, quoteItem, slabIndex, slabLabel, ty
 import { saveBill } from "@/app/compliance";
 import { saveCctv, saveSource, overrideHold, reviewVelocity, markLeft } from "@/app/police";
 import { PhotoInput } from "@/components/PhotoInput";
-import { GOLD_SOURCES, holdActive as custodyHold } from "@/lib/compliance-rules";
+import { GOLD_SOURCES, MELT_WAIT_MESSAGE, custodyWait, hasFuzzyMatch, needsCustodyHold } from "@/lib/compliance-rules";
 import { getCompliance } from "@/lib/data";
 import { FLAGS, OWNERSHIP_DECLARATION, extraTestProblem, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
 import { linkedVisits, selfKeys, velocityForTicket } from "@/lib/watch";
@@ -115,8 +115,17 @@ export default async function TicketPage({
   const policy = await getCompliance();
   const person = selfKeys(ticket, kyc);
   const velocity = await velocityForTicket(query, ticket.id, person, quoteItems.map((it) => ({ gross: it.gross_weight })), policy, brand.cashLimit);
-  const earlierPhotos = senior ? (await linkedVisits(query, person, ticket.id, policy)).tickets.filter((t) => t.photo) : [];
-  const meltWaiting = status === "melting" && custodyHold(today, ticket.melt_hold_until ? new Date(ticket.melt_hold_until).toISOString() : null, ticket.hold_override_by !== null);
+  const linked = await linkedVisits(query, person, ticket.id, policy);
+  const earlierPhotos = senior ? linked.tickets.filter((t) => t.photo) : [];
+  const policeHold = await holdMatch({ phone: ticket.phone, idNumber: kyc?.id_number, name: kyc?.legal_name || ticket.customer_name, address: kyc?.address || ticket.address || undefined });
+  const flagged = needsCustodyHold({
+    staffFlags: ticket.flags, velocity: velocity.needsReview,
+    fuzzy: linked.tickets.some((t) => hasFuzzyMatch(t.why.split(", "))), policeHold: policeHold !== null,
+  });
+  const meltDay = ticket.melt_hold_until ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(ticket.melt_hold_until)) : null;
+  const meltWait = custodyWait({
+    today, until: meltDay, holdAll: policy.holdAll, flagged, overridden: ticket.hold_override_by != null, alreadyMelted: meltItems.length > 0,
+  });
   const blockers = signBlockers({
     kyc, total: finalTotal, panGate: brand.panGate, form97OnFile: !!kyc?.form97_file,
     flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
@@ -210,14 +219,16 @@ export default async function TicketPage({
       {(status === "draft" && canWrite) || ticket.flags.length > 0 ? (
         <section className="card mb-4">
           <h2 className="mb-2 font-semibold">Red-flag check</h2>
-          {ticket.flags.length > 0 && (
+          {ticket.flags.length > 0 && (senior ? (
             <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900">
               <p className="font-semibold">Recorded: {ticket.flags.map((f) => FLAGS[f as Flag] ?? f).join(", ")}</p>
               {ticket.flag_note && <p>{ticket.flag_note}</p>}
               <p className="mt-1">{ticket.flags_reviewed_by ? `Reviewed and allowed: ${ticket.flags_review_note}` : "Waiting for the owner or a manager to review."}</p>
             </div>
-          )}
-          {status === "draft" && canWrite && (
+          ) : (
+            <p className="mb-3 text-sm">{ticket.flags_reviewed_by ? "A manager has reviewed this ticket." : "A manager needs to review this ticket before it can continue."}</p>
+          ))}
+          {(status === "draft" || status === "melting") && canWrite && (
             <details open={false}>
               <summary className="cursor-pointer text-sm font-medium text-amber-800">{ticket.flags.length > 0 ? "Change the red flags" : "Something looks wrong? Record it here"}</summary>
               <form action={saveFlags} className="mt-3 space-y-3">
@@ -238,7 +249,7 @@ export default async function TicketPage({
               </form>
             </details>
           )}
-          {status === "draft" && senior && ticket.flags.length > 0 && !ticket.flags_reviewed_by && (
+          {(status === "draft" || status === "melting") && senior && ticket.flags.length > 0 && !ticket.flags_reviewed_by && (
             <form action={reviewFlags} className="mt-3 flex flex-wrap items-end gap-2 border-t border-stone-200 pt-3">
               <input type="hidden" name="ticket_id" value={ticket.id} />
               <div className="min-w-48 flex-1">
@@ -449,12 +460,12 @@ export default async function TicketPage({
           </ul>
         </section>
       )}
-      {velocity.needsReview && (status === "draft" || status === "melting") && (
+      {senior && velocity.needsReview && (status === "draft" || status === "melting") && (
         <section className="card mb-4">
-          <h2 className="mb-2 font-semibold">Repeat or structuring check</h2>
-          <ul className="mb-2 list-disc pl-5 text-sm">{velocity.flags.map((f) => <li key={f.code}>{f.text} Cash in 7 days Rs {velocity.cash7.toLocaleString("en-IN")}. Cash in 30 days Rs {velocity.cash30.toLocaleString("en-IN")}.</li>)}</ul>
-          <p className="mb-2 text-sm text-stone-600">Cash payout is blocked. Pay by bank, or decline. A manager must write what they checked before the customer signs. Do not tell the seller this is a report.</p>
-          {senior && ticket.velocity_reviewed_by === null && (
+          <h2 className="mb-2 font-semibold">Manager review</h2>
+          <ul className="mb-2 list-disc pl-5 text-sm">{velocity.flags.map((f) => <li key={f.code}>{f.text}</li>)}</ul>
+          <p className="mb-2 text-sm text-stone-600">Cash payout is blocked. Pay by bank, or decline. Write what you checked before the customer signs. Do not tell the seller.</p>
+          {ticket.velocity_reviewed_by === null && (
             <form action={reviewVelocity} className="flex gap-2">
               <input type="hidden" name="ticket_id" value={ticket.id} />
               <input className="input" name="velocity_review_note" placeholder="What you checked" required minLength={5} />
@@ -463,12 +474,12 @@ export default async function TicketPage({
           )}
         </section>
       )}
-      {meltWaiting && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm">Melting is available from {when(ticket.melt_hold_until!)}. This wait is a shop setting, not a law.</p>}
-      {user.role === "owner" && (ticket.melt_hold_until || ticket.lot_hold_until) && (
+      {meltWait.blockMelt && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm">{MELT_WAIT_MESSAGE}</p>}
+      {user.role === "owner" && (meltWait.blockMelt || meltWait.blockLot) && (
         <form action={overrideHold} className="card mb-4 flex gap-2">
           <input type="hidden" name="ticket_id" value={ticket.id} />
-          <input className="input" name="reason" placeholder="Why shorten the holding period" required minLength={5} />
-          <SubmitButton className="btn-ghost" pendingText="Saving…">Override the hold</SubmitButton>
+          <input className="input" name="reason" placeholder="Reason for releasing the wait" required minLength={5} />
+          <SubmitButton className="btn-ghost" pendingText="Saving…">Release the wait</SubmitButton>
         </form>
       )}
       {(status === "draft" || status === "melting") && canWrite && (
@@ -502,7 +513,7 @@ export default async function TicketPage({
             <div className="grid gap-3 sm:grid-cols-2" id="sign-choice">
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-3">
                 <p className="font-semibold">Melt first</p>
-                <p className="mb-3 text-sm text-stone-700">The amount above is an estimate. The bag is sealed now. Melting waits {policy.holdDays} days, which is a shop setting, not a law. The customer is paid on the melt result and signs again.</p>
+                <p className="mb-3 text-sm text-stone-700">{policy.holdAll || flagged ? MELT_WAIT_MESSAGE : "The amount above is an estimate. The bag is sealed now and melted today, in front of the customer. The customer is paid on the melt result and signs again."}</p>
                 <SubmitButton formAction={acceptEstimate} className="btn w-full" pendingText="Saving…">Accept as estimate and agree to melting</SubmitButton>
               </div>
               <div className="rounded-xl border border-stone-200 p-3">
