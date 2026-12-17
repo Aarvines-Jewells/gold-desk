@@ -1,8 +1,10 @@
 import { createUser, saveBrand, setUserActive } from "@/app/actions";
 import { addDevice, recordXrfCheck, setDeviceActive } from "@/app/compliance";
+import { purgeExpired, saveCompliance } from "@/app/police";
 import { Notice } from "@/components/Notice";
+import { SubmitButton } from "@/components/SubmitButton";
 import { ROLES, requireUser } from "@/lib/auth";
-import { getBrand, listDevices } from "@/lib/data";
+import { getBrand, getCompliance, listDevices } from "@/lib/data";
 import { viewStoreId } from "@/lib/scope";
 import { scaleUsable, todayIST, xrfUsable } from "@/lib/rules";
 import { query } from "@/lib/db";
@@ -10,9 +12,10 @@ import { query } from "@/lib/db";
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
   const me = await requireUser(["owner"]);
   const today = todayIST();
-  const [{ error, saved }, brand, users, devices] = await Promise.all([
+  const [{ error, saved }, brand, policy, users, devices] = await Promise.all([
     searchParams,
     getBrand(),
+    getCompliance(),
     query<{ id: number; name: string; email: string; role: string; active: boolean }>(
       "select id, name, email, role, active from users order by id",
     ),
@@ -22,6 +25,36 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <>
       <h1 className="mb-4 text-xl font-bold">Settings</h1>
       <Notice error={error} saved={saved} />
+      <section className="card mb-4">
+        <h2 className="mb-1 font-semibold">Stolen-gold checks</h2>
+        <p className="mb-3 text-xs text-stone-500">The holding period is a shop setting, not a law. Ask your lawyer before you change it. Retention years are for your CA to confirm. Aadhaar is never stored beyond the last 4 digits.</p>
+        <form action={saveCompliance} className="grid gap-3 sm:grid-cols-2">
+          {([
+            ["holdDays", "Days to wait before melt and before a refiner lot", policy.holdDays],
+            ["sales30", "Sales in 30 days that force a review", policy.sales30],
+            ["sales90", "Sales in 90 days that force a review", policy.sales90],
+            ["cashDays7", "Cash days in 7 days that force a review", policy.cashDays7],
+            ["nearCapPct", "Near the cash cap, percent", policy.nearCapPct],
+            ["nearCapTimes", "Times near the cap that force a review", policy.nearCapTimes],
+            ["smallPieces", "Small pieces that force a review", policy.smallPieces],
+            ["smallGrams", "A piece is small below (grams)", policy.smallGrams],
+            ["booksYears", "Keep the books (years)", policy.booksYears],
+            ["pmlaYears", "Keep PMLA-style records (years)", policy.pmlaYears],
+            ["pmlaWarn", "Monthly cash warning (Rs)", policy.pmlaWarn],
+            ["pmlaAlert", "Monthly cash alert (Rs)", policy.pmlaAlert],
+          ] as [string, string, number][]).map(([name, label, value]) => (
+            <div key={name}>
+              <label className="label" htmlFor={name}>{label}</label>
+              <input className="input" id={name} name={name} type="number" step="1" defaultValue={value} required />
+            </div>
+          ))}
+          <div className="sm:col-span-2"><SubmitButton pendingText="Saving…">Save these checks</SubmitButton></div>
+        </form>
+        <form action={purgeExpired} className="mt-4 flex gap-2">
+          <input className="input" name="confirm" placeholder="Type PURGE to anonymise old records" />
+          <SubmitButton className="btn-ghost" pendingText="Working…">Anonymise records past the retention period</SubmitButton>
+        </form>
+      </section>
       <section className="card mb-4">
         <h2 className="mb-3 font-semibold">Business details (printed on the purchase voucher)</h2>
         <form action={saveBrand} className="grid gap-3 sm:grid-cols-2">

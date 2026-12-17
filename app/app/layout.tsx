@@ -38,7 +38,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     ...(senior ? [leads, { href: "/app/customers", label: "Customers", icon: "leads" } as NavLink] : []),
     ...(owner ? [{ href: "/app/marketing", label: "Marketing", icon: "leads" } as NavLink] : []),
     staff,
-    ...(senior ? [{ href: "/app/holds", label: "Hold list", icon: "holds" } as NavLink] : []),
+    ...(senior ? [{ href: "/app/holds", label: "Hold list", icon: "holds" } as NavLink, { href: "/app/police", label: "Police", icon: "holds" } as NavLink] : []),
+    { href: "/app/sop", label: "What to do", icon: "audit" },
+    ...(owner ? [{ href: "/app/str", label: "STR drafts", icon: "audit" } as NavLink] : []),
     ...(owner ? [{ href: "/app/stores", label: "Stores", icon: "stores" } as NavLink, rates, { href: "/app/settings", label: "Settings", icon: "settings" } as NavLink, { href: "/app/audit", label: "Audit log", icon: "audit" } as NavLink] : []),
     board,
   ];

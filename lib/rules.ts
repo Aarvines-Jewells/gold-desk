@@ -18,7 +18,15 @@ export const FLAGS = {
   not_id_holder: "Seller is not the person on the ID",
   pressure: "Someone else is pressing the seller",
   repeat_seller: "Sells unusually often",
+  cash_only: "Wants cash only, or asks how to stay under the limit",
+  young: "Looks young, or someone else is directing them",
+  snapped: "Clasp snapped, or the piece looks snatched",
+  tagged: "New, tagged, or a recent hallmark, and no bill",
+  far_away: "Address is far away, with no reason to be here",
 } as const;
+
+export const OWNERSHIP_DECLARATION =
+  "I declare that I am the lawful owner of this gold, that I came by it lawfully, and that it is not stolen, snatched or pledged. I know that a false statement here is an offence. I understand that these records, including my identity and photographs, may be shown to the police if they ask for them in writing.";
 export type Flag = keyof typeof FLAGS;
 
 export const PAY_MODES = { cash: "Cash", upi: "UPI", imps: "IMPS", neft: "NEFT", rtgs: "RTGS", exchange: "Exchange invoice" } as const;
@@ -121,6 +129,11 @@ export type SignCheck = {
   form97OnFile?: boolean;
   /** Only for the final signature after melting. */
   melt?: { dropPercent: number; threshold: number; approved: boolean };
+  /** Where the gold came from. Required once the desk asks for it. */
+  goldSource?: string | null;
+  sourceRequired?: boolean;
+  /** Automatic repeat-seller or structuring flag still needs a manager. */
+  velocityReview?: boolean;
 };
 
 /** Everything that stops the customer from signing. Empty means they may sign. */
@@ -131,7 +144,9 @@ export function signBlockers(c: SignCheck): string[] {
     out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")}, so the ID must be a PAN or a Form 97 declaration.`);
   if (c.kyc && c.total > c.panGate && c.kyc.id_type === "form60" && !c.form97OnFile)
     out.push(`This payout is above Rs ${c.panGate.toLocaleString("en-IN")} and the customer has no PAN. Upload a photo of the signed Form 97 before they sign.`);
+  if (c.sourceRequired && !c.goldSource) out.push("Record where the gold came from before the customer signs.");
   if (c.flags.length > 0 && !c.flagsReviewed) out.push("Red flags were recorded. The owner or a manager must review them first.");
+  if (c.velocityReview) out.push("This seller matches a repeat or structuring rule. The owner or a manager must review it, and write why, before anyone signs.");
   if (c.melt && c.melt.dropPercent > c.melt.threshold && !c.melt.approved)
     out.push(`Pure gold fell ${c.melt.dropPercent.toFixed(2)}% in the melt, above the ${c.melt.threshold}% limit. The owner or a manager must approve it first.`);
   return out;

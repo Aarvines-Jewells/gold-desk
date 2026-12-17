@@ -15,6 +15,8 @@ export async function ticketsForLot(q: Query = query, storeId: number | null = n
     `select t.id, t.number, t.customer_name, t.signed_at, t.total, t.store_id, ${FINE} as fine
        from tickets t
       where t.status = 'signed' and ${PAID} >= t.total
+        and t.seized_at is null and coalesce(t.legal_hold, false) = false
+        and (t.lot_hold_until is null or t.lot_hold_until <= (now() at time zone 'Asia/Kolkata')::date)
         and ($1::int is null or t.store_id = $1)
         and not exists (select 1 from lot_tickets lt where lt.ticket_id = t.id)
       order by t.signed_at`,
@@ -32,7 +34,7 @@ export async function stockSummary(storeId: number | null = null): Promise<Stock
          from tickets t
          left join lot_tickets lt on lt.ticket_id = t.id
          left join lots l on l.id = lt.lot_id
-        where t.status = 'signed' and ($1::int is null or t.store_id = $1))
+        where t.status = 'signed' and t.seized_at is null and ($1::int is null or t.store_id = $1))
      select coalesce(sum(fine) filter (where lot is null and not paid), 0)::float8 as unpaid,
             coalesce(sum(fine) filter (where lot is null and paid), 0)::float8 as loose,
             coalesce(sum(fine) filter (where lot = 'open'), 0)::float8 as open,

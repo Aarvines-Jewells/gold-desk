@@ -204,3 +204,49 @@ These are the open points from the research. Nothing in this build answers them.
 8. **[CA]** Confirm TDS and TCS on a bullion sale to a refiner, and the account they should hit. The app posts them so the figures are not lost. It does not decide the section.
 9. **[CA]** Confirm Haryana's e-way bill position for Chapter 71, and whether e-invoicing applies at Aarvines' turnover.
 10. **[CA]** Review the opening capital entry created the first time a store's counted cash is brought onto these books.
+
+## 7. Stolen-gold compliance
+
+These checks sit on top of the rules that were already there: KYC is mandatory, Aadhaar is optional and only the last 4 digits are stored, PAN or Form 97 is required at Rs 2 lakh, cash is at most Rs 10,000 per person per day, payout goes only to the customer's own account, and purchases from individuals are not put on a GST invoice.
+
+### Repeat sellers and structuring
+
+The cash cap is still one day. On top of it, the app looks across days and stores for the same person. A person matches on phone, ID number, PAN, bank account, UPI, name plus date of birth, address, or the same customer-photo hash. There is no face-recognition model. Staff compare earlier photos by eye.
+
+The owner sets the thresholds under Settings. The defaults are a shop choice, not a statute: 2 sales in 30 days, 3 in 90 days, cash on 2 days inside 7 days, cash at 90% of the daily cap twice, or 8 pieces of 3 grams or less. A match forces a manager to write what they checked before anyone signs, and it blocks cash. Pay by bank or UPI, or decline. Rolling cash for 7 and 30 days is kept with that decision. Declined tickets and sellers who leave are on the purchase register, with the reason.
+
+### Holding period
+
+Before melting, and before a ticket can join a refiner lot, the app waits a number of days. The default is 7. The owner can set 0 to 15. The screen says this is a shop setting, not a law. Only the owner can shorten it, and the reason is written to the audit log. "Melt first" still means XRF and a quote now; the melt itself waits. "Buy as it is" still pays on the counter test. Tickets that were signed before this setting existed are not back-dated onto a hold, so gold already bought can still be lotted.
+
+### Police
+
+Owner and managers open a police enquiry: date, station, officer, rank, FIR or notice number, a photo of the notice, and what was asked for. They can search tickets and see whether gold is in a lot. The records pack is a PDF for a written request to produce documents. A seizure records the memo number and a photo, marks the ticket seized, takes it out of an open lot, and posts a journal: either a loss (expense against stock) or an amount due from the seller. Recovery is a later receipt. If the gold is returned, the owner reverses the write-off. The trial balance stays equal because every one of those entries is balanced.
+
+A police hold needs the FIR and the station. Saving it searches past tickets and lots. A new ticket is checked against the hold list with the same identity match, not only an exact ID.
+
+### Records the customer sees, and records they do not
+
+The voucher states where the gold came from, prints a hallmark number when one was entered, and includes a declaration that the gold is not stolen. It does not mention risk flags, holds, or suspicious-transaction drafts. Those drafts are an owner-only page. Nothing on that page is sent to the seller. Exporting a draft does not file it with anyone.
+
+Books are kept 8 years by default and the shorter PMLA-style set 5 years. Both are settings for the CA to confirm. Anonymising old rows needs the owner to type PURGE. Rows on a legal hold or a seizure are skipped. Aadhaar stays the last 4 digits.
+
+Counter staff see masked ID numbers. ID photographs, police notices and seizure memos open only for the owner and managers, and each view is audited. The in-app page **What to do** has the counter checklist. The police checklist on that page is for the owner and managers.
+
+### Preview database
+
+Vercel preview deployments currently use the same `STORAGE_DATABASE_URL` and `STORAGE_POSTGRES_URL` as production. Do not point a preview at that database if the preview is running schema that production has not been asked to take. Give the Preview environment its own empty database and set, on Preview only:
+
+- `STORAGE_DATABASE_URL`
+- `STORAGE_POSTGRES_URL`
+- `DATABASE_URL` and `POSTGRES_URL` if those are also set on the project
+
+Leave Production unchanged until Abhay says the migration may run there. The schema is applied when the app starts, so the first request to a preview that still shares production would change the live database. Do not set `SEED_DEMO=1` on Preview or Production.
+
+### Still open for a lawyer or a CA
+
+11. **[lawyer]** How many days should gold sit before it is melted or sent to a refiner? 7 is only a suggested setting.
+12. **[CA]** Confirm 8 years for the books and 5 years for the PMLA-style records, and whether cash paid out counts toward the Rs 5 lakh and Rs 10 lakh monthly reminders.
+13. **[lawyer]** Is there a Haryana or Gurugram police order that changes the register, the holding period, or what must be produced?
+14. **[lawyer/CA]** Does PMLA apply to this desk, and if it does, who files a suspicious transaction report and on what clock?
+15. **[lawyer]** DigiLocker and an Aadhaar QR check are not connected. Identity strength is the documents and the photo the staff take.

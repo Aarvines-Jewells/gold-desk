@@ -50,6 +50,8 @@ export function accountSpec(key: string, storeName = ""): { key: string; code: s
   if (key === "melt_loss") return { key, code: "5100", name: "Melt loss (estimate above payout)", type: "expense" };
   if (key === "refining") return { key, code: "5200", name: "Refining and assay charges", type: "expense" };
   if (key === "cash_short") return { key, code: "5400", name: "Cash short", type: "expense" };
+  if (key === "seized_loss") return { key, code: "5500", name: "Gold seized by police", type: "expense" };
+  if (key.startsWith("seller_due:")) return { key, code: "1350", name: `Due from seller after seizure${store}`, type: "asset" };
   if (key.startsWith("expense:")) {
     const cat = key.slice("expense:".length).replace(/_/g, " ");
     return { key, code: "5300", name: `Expense: ${cat}`, type: "expense" };
@@ -151,6 +153,37 @@ export function refiningLines(storeId: number, storeName: string, charges: numbe
 export function expenseLines(storeId: number, storeName: string, categoryKey: string, amount: number, mode: "cash" | "bank", bankAccountKey: string): Line[] {
   const credit = mode === "cash" ? cashKey(storeId) : bankAccountKey;
   return [line(categoryKey, storeName, amount, 0), line(credit, storeName, 0, amount)];
+}
+
+/**
+ * Police took gold that was still ours. Loss books it as an expense. Receivable books it as money
+ * the seller may have to repay. Either way stock goes down and the entry balances.
+ */
+export function seizureLines(
+  storeId: number,
+  storeName: string,
+  cost: number,
+  stage: "melted" | "unmelted" | "transit",
+  treatment: "loss" | "receivable",
+): Line[] {
+  const debitKey = treatment === "loss" ? "seized_loss" : `seller_due:${storeId}`;
+  return [line(debitKey, storeName, cost, 0), line(goldKey(storeId, stage), storeName, 0, cost)];
+}
+
+/** Money later recovered from the seller. */
+export function seizureRecoveryLines(storeId: number, storeName: string, amount: number, bankAccountKey: string): Line[] {
+  return [line(bankAccountKey, storeName, amount, 0), line(`seller_due:${storeId}`, storeName, 0, amount)];
+}
+
+/** The gold came back. Reverses the write-off. */
+export function seizureReturnLines(
+  storeId: number,
+  storeName: string,
+  cost: number,
+  stage: "melted" | "unmelted" | "transit",
+  treatment: "loss" | "receivable",
+): Line[] {
+  return seizureLines(storeId, storeName, cost, stage, treatment).map((l) => ({ ...l, debit: l.credit, credit: l.debit }));
 }
 
 /** counted − expected. Extra cash is a credit to cash over; a shortfall is an expense. */

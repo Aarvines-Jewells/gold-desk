@@ -1,6 +1,7 @@
 import "server-only";
 import { query, type Query } from "./db";
 import { viewStoreId } from "./scope";
+import { identityMatch, nameScore, nameTokens, type ComplianceSettings, DEFAULT_COMPLIANCE } from "./compliance-rules";
 import { phoneKey, type CustodyType, type ExtraTests, type IdType, type PayMode } from "./rules";
 import type { ItemQuote, RateConfig } from "./pricing";
 import type { User } from "./auth";
@@ -84,6 +85,12 @@ export async function getBrand(): Promise<Brand> {
   return { ...DEFAULT_BRAND, ...(row?.value ?? {}) };
 }
 
+export async function getCompliance(): Promise<ComplianceSettings> {
+  const [row] = await query<{ value: Partial<ComplianceSettings> }>("select value from settings where key = 'compliance'");
+  const saved = row?.value ?? {};
+  return { ...DEFAULT_COMPLIANCE, ...saved };
+}
+
 export type Ticket = {
   id: number;
   number: string;
@@ -124,6 +131,22 @@ export type Ticket = {
   voucher_no: string | null;
   /** Melting charge agreed with the estimate, in rupees. */
   melt_fee: number | null;
+  bill_file: number | null;
+  gold_source: string | null;
+  gold_source_note: string | null;
+  cctv_camera: string | null;
+  cctv_at: Date | null;
+  melt_hold_until: Date | null;
+  lot_hold_until: string | null;
+  hold_override_by: number | null;
+  hold_override_reason: string | null;
+  legal_hold: boolean;
+  seized_at: Date | null;
+  left_at: Date | null;
+  left_reason: string | null;
+  velocity_note: string | null;
+  velocity_reviewed_by: number | null;
+  velocity_review_note: string | null;
   store_id: number | null;
   pincode: string;
   sell_reason: string;
@@ -155,6 +178,7 @@ export type Item = {
   scale_label: string | null;
   xrf_label: string | null;
   extra_tests: ExtraTests | null;
+  huid: string | null;
 };
 
 /** The rates a draft ticket is quoted on: the held rates while a hold runs, otherwise today's. */
@@ -218,7 +242,7 @@ export async function getItems(ticketId: number): Promise<Item[]> {
             deduct_weight::float8 as deduct_weight,
             (gross_weight - deduct_weight)::float8 as net_weight,
             purity::float8 as purity, purity_source, calc, payout, stage,
-            weigh_2::float8 as weigh_2, readings, photo_file, extra_tests,
+            weigh_2::float8 as weigh_2, readings, photo_file, extra_tests, huid,
             (select label from devices d where d.id = scale_id) as scale_label,
             (select label from devices d where d.id = xrf_id) as xrf_label
        from ticket_items where ticket_id = $1 order by id`,
@@ -353,6 +377,7 @@ export async function otherNamesOnAccount(q: Query, ticketId: number, accountNo:
 export type Hold = {
   id: number; name: string; phone: string; id_number: string; account_no: string;
   source: "police" | "internal"; note: string; active: boolean; added_by_name: string | null; added_at: Date;
+  fir_number: string | null; police_station: string | null; notice_file: number | null;
 };
 
 export async function listHolds(): Promise<Hold[]> {
@@ -361,18 +386,21 @@ export async function listHolds(): Promise<Hold[]> {
   );
 }
 
-/** The first active hold-list entry that matches any of the given details. Names are compared loosely by the caller. */
-export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string }): Promise<Hold | null> {
-  const [row] = await query<Hold>(
-    `select h.*, null as added_by_name from hold_list h
-      where h.active and (
-        ($1::text <> '' and right(regexp_replace(h.phone, '[^0-9]', '', 'g'), 10) = $1)
-        or ($2::text <> '' and upper(h.id_number) = $2)
-        or ($3::text <> '' and h.account_no = $3))
-      limit 1`,
-    [d.phone ? phoneKey(d.phone) : "", (d.idNumber ?? "").toUpperCase(), d.accountNo ?? ""],
-  );
-  return row ?? null;
+/**
+ * The first active hold that matches this person. Phone, ID and account are exact after normalisation.
+ * A name matches when the same words appear, so a reordered name is still caught. Date of birth is not on the hold list.
+ */
+export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string; name?: string; address?: string }): Promise<Hold | null> {
+  const holds = await query<Hold>("select h.*, null as added_by_name from hold_list h where h.active");
+  for (const h of holds) {
+    const why = identityMatch(
+      { phone: d.phone, idNumber: d.idNumber, account: d.accountNo, name: d.name, address: d.address },
+      { phone: h.phone, idNumber: h.id_number, account: h.account_no, name: h.name },
+    );
+    const named = d.name && h.name && nameTokens(d.name).length >= 2 && nameScore(d.name, h.name) >= 1;
+    if (why.length > 0 || named) return h;
+  }
+  return null;
 }
 
 export async function holdNames(): Promise<string[]> {
@@ -392,15 +420,16 @@ export async function listAudit(limit = 300): Promise<Audit[]> {
 }
 
 export type RegisterRow = {
-  id: number; number: string; signed_at: Date; customer_name: string; phone: string; total: number; paid: number;
+  id: number; number: string; signed_at: Date; customer_name: string; phone: string; total: number | null; paid: number;
   legal_name: string | null; address: string | null; id_type: IdType | null; id_number: string | null; aadhaar_last4: string | null;
-  staff: string; items: string; gross: number; net: number; fine: number; payments: string;
+  staff: string; items: string | null; gross: number | null; net: number | null; fine: number | null; payments: string;
+  status: string; left_reason: string | null;
 };
 
 /** Every completed purchase signed between two India dates (inclusive), oldest first. */
 export async function purchaseRegister(from: string, to: string, storeId?: number | null): Promise<RegisterRow[]> {
   return query<RegisterRow>(
-    `select t.id, t.number, t.signed_at, t.customer_name, t.phone, t.total,
+    `select t.id, t.number, coalesce(t.signed_at, t.left_at, t.created_at) as signed_at, t.customer_name, t.phone, t.total, t.status, t.left_reason,
             (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid,
             k.legal_name, k.address, k.id_type, k.id_number, k.aadhaar_last4, u.name as staff,
             i.items, i.gross, i.net, i.fine,
@@ -409,17 +438,20 @@ export async function purchaseRegister(from: string, to: string, storeId?: numbe
        from tickets t
        join users u on u.id = t.created_by
        left join ticket_kyc k on k.ticket_id = t.id
-       join lateral (
+       left join lateral (
          select string_agg(it.description || ' ' || (it.gross_weight - it.deduct_weight)::numeric(10,2) || ' g at ' || it.purity || '%', '; ' order by it.id) as items,
                 sum(it.gross_weight)::float8 as gross, sum(it.gross_weight - it.deduct_weight)::float8 as net,
                 sum((it.gross_weight - it.deduct_weight) * it.purity / 100)::float8 as fine
            from ticket_items it
           where it.ticket_id = t.id and it.stage = case when t.estimate_at is null then 'quote' else 'melt' end
        ) i on true
-      where t.status = 'signed'
-        and (t.signed_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date
+      where (
+          (t.status = 'signed' and (t.signed_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date)
+          or (t.status = 'declined' and (t.created_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date)
+          or (t.left_at is not null and (t.left_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date)
+        )
         and ($3::int is null or t.store_id = $3)
-      order by t.signed_at`,
+      order by coalesce(t.signed_at, t.left_at, t.created_at)`,
     [from, to, storeId ?? null],
   );
 }

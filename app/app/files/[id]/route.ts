@@ -13,22 +13,30 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const user = await requireUser();
   const id = Number((await params).id);
   const [file] = Number.isInteger(id)
-    ? await query<{ kind: string; mime: string; b64: string; number: string; ticket_id: number; phone: string }>(
+    ? await query<{ kind: string; mime: string; b64: string; number: string | null; ticket_id: number | null; phone: string | null }>(
         `select f.kind, f.mime, encode(f.data, 'base64') as b64, t.number, f.ticket_id, t.phone
-           from files f join tickets t on t.id = f.ticket_id where f.id = $1`,
+           from files f left join tickets t on t.id = f.ticket_id where f.id = $1`,
         [id],
       )
     : [];
   if (!file) return new Response("Not found", { status: 404 });
+  if (file.kind === "notice" || file.kind === "seizure_memo") {
+    if (!SENIOR.includes(user.role)) return new Response("Not found", { status: 404 });
+    await audit(user.id, file.kind === "notice" ? "Police notice viewed" : "Seizure memo viewed", String(id));
+    return new Response(Buffer.from(file.b64, "base64"), {
+      headers: { "Content-Type": file.mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  }
+  if (!file.ticket_id) return new Response("Not found", { status: 404 });
   if (file.kind === "item_photo") {
     if (!(await getTicket(user, file.ticket_id))) return new Response("Not found", { status: 404 });
   } else {
     if (!SENIOR.includes(user.role)) {
       const forId = Number(new URL(req.url).searchParams.get("for"));
       const mine = file.kind === "customer_photo" && Number.isInteger(forId) ? await getTicket(user, forId) : null;
-      if (!mine || phoneKey(mine.phone) !== phoneKey(file.phone)) return new Response("Not found", { status: 404 });
+      if (!mine || !file.phone || phoneKey(mine.phone) !== phoneKey(file.phone)) return new Response("Not found", { status: 404 });
     }
-    await audit(user.id, file.kind === "id_image" ? "ID photo viewed" : "Customer photo viewed", file.number);
+    await audit(user.id, file.kind === "id_image" ? "ID photo viewed" : "Customer photo viewed", file.number ?? String(id));
   }
   return new Response(Buffer.from(file.b64, "base64"), {
     headers: { "Content-Type": file.mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },

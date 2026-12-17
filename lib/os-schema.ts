@@ -408,4 +408,145 @@ create table if not exists pickup_runs (
   created_at timestamptz not null default now(),
   detail text not null default ''
 );
+
+-- ---------- Stolen-gold compliance. Additive. Existing tickets keep nulls. ----------
+
+alter table files drop constraint if exists files_kind_check;
+alter table files add constraint files_kind_check
+  check (kind in ('id_image','customer_photo','item_photo','visit_selfie','form97','receipt','handover','bill','notice','seizure_memo'));
+
+alter table tickets add column if not exists gold_source text;
+alter table tickets add column if not exists gold_source_note text;
+alter table tickets add column if not exists bill_file integer references files(id);
+alter table tickets add column if not exists cctv_camera text;
+alter table tickets add column if not exists cctv_at timestamptz;
+alter table tickets add column if not exists melt_hold_until timestamptz;
+alter table tickets add column if not exists lot_hold_until date;
+alter table tickets add column if not exists hold_override_reason text;
+alter table tickets add column if not exists hold_override_by integer references users(id);
+alter table tickets add column if not exists legal_hold boolean not null default false;
+alter table tickets add column if not exists seized_at timestamptz;
+alter table tickets add column if not exists left_at timestamptz;
+alter table tickets add column if not exists left_reason text;
+alter table tickets add column if not exists velocity_note text;
+alter table tickets add column if not exists velocity_reviewed_by integer references users(id);
+alter table tickets add column if not exists velocity_review_note text;
+alter table ticket_items add column if not exists huid text;
+
+alter table hold_list add column if not exists fir_number text;
+alter table hold_list add column if not exists police_station text;
+alter table hold_list add column if not exists notice_file integer references files(id);
+
+create table if not exists police_enquiries (
+  id serial primary key,
+  store_id integer references stores(id),
+  asked_on date not null,
+  station text not null,
+  officer_name text not null,
+  officer_rank text not null,
+  fir_number text not null,
+  notice_type text not null check (notice_type in ('s94','s106','other')),
+  notice_file integer references files(id),
+  items_asked text not null default '',
+  status text not null default 'open' check (status in ('open','documents_given','seized','closed','returned')),
+  note text not null default '',
+  opened_by integer not null references users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists police_enquiry_tickets (
+  enquiry_id integer not null references police_enquiries(id),
+  ticket_id integer not null references tickets(id),
+  primary key (enquiry_id, ticket_id)
+);
+
+create table if not exists seizures (
+  id serial primary key,
+  enquiry_id integer not null references police_enquiries(id),
+  ticket_id integer not null references tickets(id),
+  memo_number text not null,
+  memo_file integer references files(id),
+  weight numeric(12,3),
+  cost integer not null check (cost >= 0),
+  stage text not null check (stage in ('melted','unmelted','transit')),
+  treatment text not null check (treatment in ('loss','receivable')),
+  recovered numeric(14,2) not null default 0,
+  returned_at timestamptz,
+  note text not null default '',
+  created_by integer not null references users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists str_cases (
+  id serial primary key,
+  subject text not null,
+  grounds text not null,
+  flags text not null default '',
+  amount integer,
+  kind text not null check (kind in ('attempted','executed')),
+  suspicion_on date not null,
+  due_on date not null,
+  status text not null default 'draft' check (status in ('draft','exported')),
+  linked_tickets jsonb not null default '[]',
+  created_by integer not null references users(id),
+  created_at timestamptz not null default now(),
+  exported_at timestamptz
+);
+
+create table if not exists record_exports (
+  id serial primary key,
+  kind text not null,
+  notice_ref text not null,
+  recipient text not null,
+  row_count integer not null,
+  user_id integer references users(id),
+  created_at timestamptz not null default now()
+);
+drop trigger if exists exports_frozen on record_exports;
+create trigger exports_frozen before update or delete on record_exports
+  for each row execute function gd_append_only();
+
+-- A signed ticket can still receive a police hold, a seizure, or a holding-period override.
+-- Nothing commercial (price, customer, signature) can change.
+create or replace function gd_ticket_frozen() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.status <> 'draft' then
+      raise exception 'Ticket % cannot be deleted', old.number;
+    end if;
+    return old;
+  end if;
+  if old.status in ('declined','void') then
+    raise exception 'Ticket % is % and can no longer be changed', old.number, old.status;
+  end if;
+  if old.status = 'signed' then
+    if new.status is distinct from old.status
+       or (to_jsonb(new) - 'legal_hold' - 'seized_at' - 'lot_hold_until' - 'melt_hold_until' - 'hold_override_reason' - 'hold_override_by')
+          is distinct from
+          (to_jsonb(old) - 'legal_hold' - 'seized_at' - 'lot_hold_until' - 'melt_hold_until' - 'hold_override_reason' - 'hold_override_by')
+    then
+      raise exception 'Ticket % is signed and can no longer be changed', old.number;
+    end if;
+    return new;
+  end if;
+  if old.visit_started_at is not null and (
+       new.visit_started_at is distinct from old.visit_started_at
+       or new.visit_lat is distinct from old.visit_lat
+       or new.visit_lng is distinct from old.visit_lng
+       or new.visit_selfie is distinct from old.visit_selfie) then
+    raise exception 'The start of the visit on ticket % cannot be changed', old.number;
+  end if;
+  if old.status = 'melting' and (
+       new.status not in ('melting','signed','declined')
+       or new.estimate_total is distinct from old.estimate_total
+       or new.estimate_signature is distinct from old.estimate_signature
+       or new.estimate_at is distinct from old.estimate_at
+       or new.snapshot_id is distinct from old.snapshot_id
+       or new.melt_fee is distinct from old.melt_fee
+       or new.customer_name is distinct from old.customer_name
+       or new.phone is distinct from old.phone) then
+    raise exception 'The accepted estimate on ticket % cannot be changed', old.number;
+  end if;
+  return new;
+end $$;
 `;

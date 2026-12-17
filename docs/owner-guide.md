@@ -72,6 +72,30 @@ Leave them empty and the app still runs. It writes a log line instead of sending
 | `ZOHO_CRM_TOKEN` | Optional bearer token for Zoho. |
 | `SEED_DEMO` | Set to `1` only on a test database. Creates a store called **TEST — Demo Store**. It is never mixed into Gurugram. Do not set this in production. |
 
+## Stolen gold
+
+Open **Settings** and look at **Stolen-gold checks**. The wait before melting, and before gold can join a refiner lot, defaults to 7 days. That number is your setting, not a law. Only you can shorten it, and you must write why. The reason is kept in the audit log.
+
+A seller who comes back often, pays cash just under Rs 10,000 on more than one day, or brings many tiny pieces is stopped from taking cash. A manager writes what they checked, then you pay their own bank account or you decline. The customer voucher does not say that this happened.
+
+**Police** (you and managers) is where a written police request is logged. Search by name, phone, ID or ticket, download the records pack, and if they take gold, record the seizure memo. Choose whether the books show a loss or money the seller may owe. If the gold comes back, you reverse it. The cash book still balances.
+
+**STR drafts** is yours alone. Do not mention it to the seller. Saving a draft does not send it to anyone.
+
+**What to do** is the short version of the two procedures below.
+
+### At the counter
+
+Stop and call the manager if the seller will not say where the gold came from, is in a hurry, or does not care about the price. Look for a snapped clasp, fresh cuts, stones just removed, new tags, or a recent hallmark with no bill. Many small pieces, a return inside 30 days, or a question about how much cash they can take is recorded by the app. Do not help them stay under Rs 10,000. The photo on the ID must be this person. A different name on the bank account stops the payout. Under 18, or someone outside pressing them: do not buy. If they want cash only and refuse a bank payout in their own name, offer the bank payout or decline. Say nothing accusatory. Tick the red flags. Note the camera. You decide whether to call the police.
+
+### When the police arrive
+
+Be polite. Ask for the officer's name, rank, station, and the FIR or notice number, and for the request in writing. Call you. One person deals with them. Do not argue, do not hide a record, and do not contact the seller. Search **Police** and download the records pack. Find the CCTV for that time. Hand gold over only against a seizure memo that lists the weight, purity and bag number, and record that memo in the enquiry so the books take the gold out of stock. If it was already melted or sent to a refiner, say so and give the lot number. Do not hand over other gold as a substitute without a written order and a call to your lawyer. Put the person on the hold list with source Police, the FIR and the station. Keep the file for at least 8 years, or longer if your CA says so.
+
+## Preview database
+
+Do not let a Vercel preview share the production database while this release is unmerged. On the Preview environment only, point `STORAGE_DATABASE_URL` and `STORAGE_POSTGRES_URL` (and `DATABASE_URL` or `POSTGRES_URL` if those are set) at a separate empty database. Leave Production as it is until you say the new tables may be created there. The app applies its schema on the first request, so opening a preview that still uses production would change the live shop data. Never set `SEED_DEMO=1` on Preview or Production.
+
 ## What this release does not do
 
 Penny-drop, PAN API, DigiLocker, live MCX rates, and paying the customer through a bank API are still not connected. The books are an operational ledger for the desk, not a filed return. GST on the margin scheme, RCM on business sellers, TDS, TCS and e-invoicing stay with your CA. See the questions at the end of `docs/business-os.md`.

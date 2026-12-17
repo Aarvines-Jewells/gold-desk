@@ -8,12 +8,14 @@ import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
 import { getStore, writeStoreId } from "@/lib/scope";
-import { DEFAULT_BRAND, draftSnapshot, getBrand, holdActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { DEFAULT_BRAND, draftSnapshot, getBrand, getCompliance, holdActive as rateHoldActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
 import { financialYear, invoiceNumber } from "@/lib/books";
 import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
 import { configForFine, fineGrams, quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
+import { addDays, holdActive } from "@/lib/compliance-rules";
 import { FLAGS, densityOf, extraTestProblem, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type ExtraTests } from "@/lib/rules";
+import { velocityForTicket, selfKeys } from "@/lib/watch";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 // ---------- login ----------
@@ -228,7 +230,7 @@ export async function createTicket(_prev: TicketFormState, form: FormData): Prom
     return { error: r.error, values };
   }
   const d = r.data;
-  const held = await holdMatch({ phone: d.phone });
+  const held = await holdMatch({ phone: d.phone, name: d.customer_name, address: d.address });
   if (held) {
     await audit(user.id, "Hold list match: ticket refused", `Phone ${d.phone}, name given ${d.customer_name}. Entry: ${held.note}`);
     const values: Record<string, string> = {};
@@ -296,7 +298,7 @@ const MAX_WEIGHT = 5000;
 
 export type ItemFormState = { error: string; values: Record<string, string> } | null;
 
-const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id", "water_weight", "cut_test", "test_note"];
+const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id", "water_weight", "cut_test", "test_note", "huid"];
 
 /** Reads a photo sent by PhotoInput. Null when it is missing or not a JPEG of a sane size. */
 function readJpeg(raw: FormDataEntryValue | null) {
@@ -334,6 +336,8 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
   const [brand, devices, custody] = await Promise.all([getBrand(), listDevices(), melt ? getCustody(ticket.id) : []]);
   if (melt && !custody.some((c) => c.type === "sealed"))
     return back("Record the sealed bag number under Custody before entering a melt result.");
+  if (melt && holdActive(todayIST(), ticket.melt_hold_until ? new Date(ticket.melt_hold_until).toISOString() : null, ticket.hold_override_by !== null))
+    return back(`Melting is available from ${new Date(ticket.melt_hold_until!).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}. This wait is a shop setting, not a legal rule. Only the owner can shorten it, and they must write why.`);
   const weighing = weighProblem(gross, second, brand.weighSpread);
   if (weighing) return back(weighing);
 
@@ -386,10 +390,10 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
     );
     await q(
       `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source, stage,
-                                 weigh_2, scale_id, xrf_id, readings, photo_file, extra_tests)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12,$13::text::jsonb)`,
+                                 weigh_2, scale_id, xrf_id, readings, photo_file, extra_tests, huid)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12,$13::text::jsonb,$14)`,
       [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote", second, scaleId, xrfId, JSON.stringify(readings), fileId,
-        Object.keys(extra).length > 0 ? JSON.stringify(extra) : null],
+        Object.keys(extra).length > 0 ? JSON.stringify(extra) : null, String(form.get("huid") ?? "").trim().slice(0, 20) || null],
     );
     await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added",
       `${itemLine(d)}, tested by ${source}${readings.length > 1 ? ` (${readings.length} readings, ${spread.toFixed(2)} points apart)` : ""}, second weighing ${second.toFixed(3)} g${extra.density ? `, density ${extra.density}` : ""}${extra.cut ? `, cut test ${extra.cut === "pass" ? "passed" : "FAILED"}` : ""}`);
@@ -458,10 +462,14 @@ function meltDrop(all: Item[]) {
 
 /** Stops a signature while KYC, red flags, the PAN rule or a melt loss still need attention. */
 async function mustBeClearToSign(ticket: Ticket, path: string, total: number, all: Item[], finalAfterMelt: boolean) {
-  const [kyc, brand] = await Promise.all([getKyc(ticket.id), getBrand()]);
+  const [kyc, brand, policy] = await Promise.all([getKyc(ticket.id), getBrand(), getCompliance()]);
+  const quote = all.filter((it) => it.stage === "quote");
+  const velocity = await velocityForTicket(query, ticket.id, selfKeys(ticket, kyc), quote.map((it) => ({ gross: it.gross_weight })), policy, brand.cashLimit);
   const blockers = signBlockers({
     kyc, total, panGate: brand.panGate, form97OnFile: !!kyc?.form97_file,
     flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    goldSource: ticket.gold_source, sourceRequired: true,
+    velocityReview: velocity.needsReview && ticket.velocity_reviewed_by === null,
     melt: finalAfterMelt
       ? { dropPercent: meltDrop(all), threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null }
       : undefined,
@@ -493,13 +501,16 @@ export async function signTicket(form: FormData) {
     fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
   const store = ticket.store_id ? await getStore(ticket.store_id) : null;
   const prefix = !store || store.code === "GGN" ? "PV" : `${store.voucher_prefix}/${store.code}`;
+  const lotReady = addDays(todayIST(), (await getCompliance()).holdDays);
   await tx(async (q) => {
     await freezeQuotes(q, rates, items);
     await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", rupees(total));
     await q(
       `update tickets set status = 'signed', snapshot_id = $1, total = $2, signature = $3,
-              signed_at = now(), verify_code = $4 where id = $5 and status = $6`,
-      [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id, ticket.status],
+              signed_at = now(), verify_code = $4, lot_hold_until = $7::date,
+              cctv_at = coalesce(cctv_at, now()), cctv_camera = coalesce(nullif(cctv_camera, ''), 'counter')
+        where id = $5 and status = $6`,
+      [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id, ticket.status, lotReady],
     );
     // One series per financial year. The lock keeps two signatures at the same moment from taking the same number.
     await q("lock table vouchers in exclusive mode");
@@ -521,7 +532,7 @@ export async function signTicket(form: FormData) {
 export async function acceptEstimate(form: FormData) {
   const { user, ticket, path } = await openTicket(form);
   const signature = readSignature(form, path);
-  const [snap, brand] = await Promise.all([draftSnapshot(ticket), getBrand()]);
+  const [snap, brand, policy] = await Promise.all([draftSnapshot(ticket), getBrand(), getCompliance()]);
   if (!snap) fail(path, "No rates are published yet.");
   const items = await getItems(ticket.id);
   if (items.length === 0) fail(path, "Add at least one item first.");
@@ -539,9 +550,12 @@ export async function acceptEstimate(form: FormData) {
     await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}${brand.meltFee > 0 ? `. Melting charge of Rs ${brand.meltFee.toLocaleString("en-IN")} agreed if the final payout is refused` : ""}`);
     await q(
       `update tickets set status = 'melting', snapshot_id = $1, estimate_total = $2, estimate_signature = $3,
-              estimate_at = now(), melt_fee = $5 where id = $4 and status = 'draft'`,
-      [snap!.id, total, signature, ticket.id, brand.meltFee],
+              estimate_at = now(), melt_fee = $5, melt_hold_until = now() + make_interval(days => $6),
+              cctv_at = coalesce(cctv_at, now()), cctv_camera = coalesce(nullif(cctv_camera, ''), 'counter')
+        where id = $4 and status = 'draft'`,
+      [snap!.id, total, signature, ticket.id, brand.meltFee, policy.holdDays],
     );
+    await logEvent(q, ticket.id, user.id, "Holding period started", `Melting is available after ${policy.holdDays} days. This is a shop setting, not a legal rule.`);
   });
   revalidatePath(path);
   redirect(path);
@@ -694,7 +708,7 @@ export async function holdRate(form: FormData) {
 /** Ends a rate hold early. The ticket goes back to today's rates. */
 export async function releaseHold(form: FormData) {
   const { user, ticket, path } = await openTicket(form, ["draft"], SENIOR);
-  if (!holdActive(ticket)) fail(path, "There is no running rate hold on this ticket.");
+  if (!rateHoldActive(ticket)) fail(path, "There is no running rate hold on this ticket.");
   await tx(async (q) => {
     await q("update tickets set hold_until = now() where id = $1 and status = 'draft'", [ticket.id]);
     await logEvent(q, ticket.id, user.id, "Rate hold ended early");

@@ -20,6 +20,10 @@ export function ItemForm({
         {/* The key brings typed values back after a rejected save. The photo sits outside it and is kept. */}
         <div className="contents" key={JSON.stringify(v)}>
           <div className="col-span-2">
+            <label className="label" htmlFor="huid">Hallmark / HUID (optional)</label>
+            <input className="input" id="huid" name="huid" maxLength={20} defaultValue={v.huid} />
+          </div>
+          <div className="col-span-2">
             <label className="label" htmlFor="description">Description</label>
             <input className="input" id="description" name="description" required minLength={2} maxLength={80}
               placeholder={melt ? "Melted bar" : "Chain, bangle, ring"} defaultValue={v.description ?? (melt ? "Melted bar" : "")} />
