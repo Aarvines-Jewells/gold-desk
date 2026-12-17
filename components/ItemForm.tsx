@@ -20,6 +20,10 @@ export function ItemForm({
         {/* The key brings typed values back after a rejected save. The photo sits outside it and is kept. */}
         <div className="contents" key={JSON.stringify(v)}>
           <div className="col-span-2">
+            <label className="label" htmlFor="huid">Hallmark / HUID (optional)</label>
+            <input className="input" id="huid" name="huid" maxLength={20} defaultValue={v.huid} />
+          </div>
+          <div className="col-span-2">
             <label className="label" htmlFor="description">Description</label>
             <input className="input" id="description" name="description" required minLength={2} maxLength={80}
               placeholder={melt ? "Melted bar" : "Chain, bangle, ring"} defaultValue={v.description ?? (melt ? "Melted bar" : "")} />
@@ -30,7 +34,7 @@ export function ItemForm({
           </div>
           <div>
             <label className="label" htmlFor="weigh_2">Second weighing (g)</label>
-            <input className="input" id="weigh_2" name="weigh_2" type="number" step="0.001" min="0.001" max="5000" inputMode="decimal" required defaultValue={v.weigh_2} />
+            <input className="input" id="weigh_2" name="weigh_2" type="number" step="0.001" min="0.001" max="5000" inputMode="decimal" defaultValue={v.weigh_2} aria-invalid={state?.error?.includes("second") ? true : undefined} />
           </div>
           {!melt && (
             <div>

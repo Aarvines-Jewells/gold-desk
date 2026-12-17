@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import type { Brand, Item, Kyc, Payment, Snapshot, Ticket } from "./data";
 import { inr, inr2, when } from "./format";
 import { fineGrams, hasSlabs, slabIndex, slabLabel } from "./pricing";
+import { GOLD_SOURCES } from "./compliance-rules";
 import { ID_TYPES, PAY_MODES, mask } from "./rules";
 
 const TESTED = { xrf: "XRF", hallmark: "hallmark", touchstone: "touchstone" } as const;
@@ -55,6 +56,10 @@ export async function buildSlip(
     }
     text(`Address: ${kyc.address.replace(/\s+/g, " ").slice(0, 95)}`, L, 9); y -= 14;
   }
+  if (ticket.gold_source) {
+    const sourceLabel = ticket.gold_source && ticket.gold_source in GOLD_SOURCES ? GOLD_SOURCES[ticket.gold_source as keyof typeof GOLD_SOURCES] : ticket.gold_source;
+    text(`Source of gold: ${sourceLabel}${ticket.gold_source_note ? ` (${ticket.gold_source_note})` : ""}`, L, 9); y -= 14;
+  }
   const market = paid[0]?.calc?.marketRate;
   if (market) { text(`24K market rate used: ${inr2(market)} per gram${snap ? `, published ${when(snap.created_at)}` : ""}`, L); y -= 14; }
   y -= 8;
@@ -71,7 +76,7 @@ export async function buildSlip(
       right(it.gross_weight.toFixed(2), cols.gross); right(it.deduct_weight.toFixed(2), cols.stone);
       right(it.net_weight.toFixed(2), cols.net); right(it.purity.toFixed(2), cols.purity);
       right(inr2(q.ratePerGram), cols.rate); right(inr(it.payout!), cols.pay, 10, bold); y -= 12;
-      text(`Paid in the ${q.bandKarat}K band. Tested by ${TESTED[it.purity_source]}.`, cols.item, 8, font, grey); y -= 16;
+      text(`Paid in the ${q.bandKarat}K band. Tested by ${TESTED[it.purity_source]}.${it.huid ? ` HUID ${it.huid}.` : ""}`, cols.item, 8, font, grey); y -= 16;
     }
   };
   const fineOf = (list: Item[]) => fineGrams(list.map((it) => ({ netWeight: it.net_weight, purity: it.purity })));

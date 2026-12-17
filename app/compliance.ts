@@ -4,10 +4,12 @@ import { createHash } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { CAN_PAY, SENIOR, requireUser } from "@/lib/auth";
-import { cashPaid, earlierKyc, getBrand, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
+import { cashPaid, earlierKyc, getBrand, getCompliance, getKyc, holdMatch, otherNamesOnAccount } from "@/lib/data";
+import { selfKeys, velocityForTicket, cashAcrossPerson, ticketsMatchingHold } from "@/lib/watch";
 import { hasOpenDispute } from "@/lib/books-data";
 import { query, tx } from "@/lib/db";
 import { CUSTODY, ID_TYPES, PAY_MODES, kycMissing, kycProblem, mask, mobile, paymentProblem, phoneKey, sameName, todayIST, type KycInput, type PayInput } from "@/lib/rules";
+import { writeStoreId } from "@/lib/scope";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 export type FormState = { error: string; values: Record<string, string> } | null;
@@ -38,6 +40,29 @@ function readPhoto(form: FormData, key: string): { b64: string | null; error?: s
   return { b64 };
 }
 
+/** Optional photograph of a purchase bill. Stored with the ticket. It is not shown to the customer. */
+export async function saveBill(form: FormData) {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const photo = readPhoto(form, "bill");
+  const b64 = photo.b64;
+  if (photo.error || !b64) {
+    fail(path, photo.error ?? "Take a photo of the bill.");
+    return;
+  }
+  const sha = createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex");
+  await tx(async (q) => {
+    const [{ id }] = await q<{ id: number }>(
+      `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
+       values ($1, 'bill', 'image/jpeg', decode($2, 'base64'), $3, $4, (now() + interval '8 years')::date, $5) returning id`,
+      [ticket.id, b64, Buffer.from(b64, "base64").length, sha, user.id],
+    );
+    await q("update tickets set bill_file = $1 where id = $2", [id, ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Purchase bill photo saved", "");
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
 export async function saveKyc(_prev: FormState, form: FormData): Promise<FormState> {
   const { user, ticket, path } = await openTicket(form, ["draft", "melting", "signed"]);
   const back = (error: string): FormState => ({ error, values: typed(form, KYC_KEYS) });
@@ -64,7 +89,7 @@ export async function saveKyc(_prev: FormState, form: FormData): Promise<FormSta
   if (seen && !(idPhoto.b64 || existing?.id_file)) return back("Take a photo of the ID before confirming that you saw the original.");
   if (seen && !(facePhoto.b64 || existing?.photo_file)) return back("Take a photo of the customer before confirming the check.");
 
-  const held = await holdMatch({ phone: ticket.phone, idNumber: k.id_number });
+  const held = await holdMatch({ phone: ticket.phone, idNumber: k.id_number, name: k.legal_name, address: k.address });
   if (held) {
     await audit(user.id, "Hold list match on KYC", `${ticket.number}: ${k.legal_name}, ID ending ${k.id_number.slice(-4)}. Entry: ${held.note}`);
     return back("This person is on the hold list. Do not buy from them. Tell the owner now.");
@@ -114,7 +139,7 @@ export async function reuseKyc(form: FormData) {
   if (!saved) fail(`${path}#kyc`, "No saved KYC was found for this phone number. Fill in the form.");
   if (form.get("same_person") !== "on") fail(`${path}#kyc`, "Tick the box to confirm this is the same customer as the saved record.");
 
-  const held = await holdMatch({ phone: ticket.phone, idNumber: saved!.id_number });
+  const held = await holdMatch({ phone: ticket.phone, idNumber: saved!.id_number, name: saved!.legal_name, address: saved!.address });
   if (held) {
     await audit(user.id, "Hold list match on KYC", `${ticket.number}: ${saved!.legal_name}, ID ending ${saved!.id_number.slice(-4)}. Entry: ${held.note}`);
     fail(path, "This person is on the hold list. Do not buy from them. Tell the owner now.");
@@ -122,13 +147,34 @@ export async function reuseKyc(form: FormData) {
   await tx(async (q) => {
     await q(
       `insert into ticket_kyc (ticket_id, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent,
-                               data_consent, id_file, photo_file, verified_by, verified_at)
-       select $1, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent, true, id_file, photo_file, $2, now()
+                               data_consent, id_file, photo_file, form97_file, verified_by, verified_at)
+       select $1, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent, true, id_file, photo_file, form97_file, $2, now()
          from ticket_kyc where ticket_id = $3`,
       [ticket.id, user.id, saved!.ticket_id],
     );
     await logEvent(q, ticket.id, user.id, "KYC reused from an earlier visit",
       `${saved!.legal_name}, ${ID_TYPES[saved!.id_type]} ending ${saved!.id_number.slice(-4)}, saved on ${saved!.number}. Same customer confirmed by staff.`);
+  });
+  revalidatePath(path);
+  redirect(path);
+}
+
+/** A photo of the signed Form 97. Allowed while the ticket is still open, even after the rest of KYC is locked. */
+export async function uploadForm97(_prev: FormState, form: FormData): Promise<FormState> {
+  const { user, ticket, path } = await openTicket(form, ["draft", "melting"]);
+  const existing = await getKyc(ticket.id);
+  if (!existing) return { error: "Save the customer's KYC before attaching Form 97.", values: {} };
+  const photo = readPhoto(form, "form97");
+  if (photo.error || !photo.b64) return { error: photo.error ?? "Take a photo of the signed Form 97.", values: {} };
+  await tx(async (q) => {
+    const bytes = Buffer.from(photo.b64!, "base64");
+    const [{ id }] = await q<{ id: number }>(
+      `insert into files (ticket_id, kind, mime, data, size, sha256, retain_until, uploaded_by)
+       values ($1, 'form97', 'image/jpeg', decode($2, 'base64'), $3, $4, (now() + interval '8 years')::date, $5) returning id`,
+      [ticket.id, photo.b64, bytes.length, createHash("sha256").update(bytes).digest("hex"), user.id],
+    );
+    await q("update ticket_kyc set form97_file = $1, updated_at = now() where ticket_id = $2", [id, ticket.id]);
+    await logEvent(q, ticket.id, user.id, "Form 97 filed", "Signed declaration photographed");
   });
   revalidatePath(path);
   redirect(path);
@@ -141,7 +187,7 @@ const PAY_KEYS = ["mode", "amount", "holder_name", "ifsc", "upi_id", "utr", "exc
 export async function recordPayment(_prev: FormState, form: FormData): Promise<FormState> {
   const { user, ticket, path } = await openTicket(form, ["signed"], CAN_PAY);
   const back = (error: string): FormState => ({ error, values: typed(form, PAY_KEYS) });
-  const [kyc, brand] = await Promise.all([getKyc(ticket.id), getBrand()]);
+  const [kyc, brand, policy] = await Promise.all([getKyc(ticket.id), getBrand(), getCompliance()]);
   if (!kyc || kycMissing(kyc).length > 0) return back("Complete the customer's KYC before paying.");
 
   const p: PayInput = {
@@ -169,18 +215,26 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
 
     let matched = true;
     if (cash) {
-      const before = await cashPaid(q, ticket.phone, kyc.id_number);
+      const photo = kyc.photo_file
+        ? (await q<{ sha256: string }>("select sha256 from files where id = $1", [kyc.photo_file]))[0]?.sha256
+        : null;
+      const self = selfKeys(ticket, kyc, photo);
+      const velocity = await velocityForTicket(q, ticket.id, self, [], policy, brand.cashLimit);
+      if (velocity.blockCash) return "Cash is not allowed for this seller. Pay by bank transfer or UPI to their own account, or decline the purchase.";
+      const across = await cashAcrossPerson(q, self, policy);
+      const before = { today: Math.max((await cashPaid(q, ticket.phone, kyc.id_number)).today, across.today), total: across.days30 };
       const room = Math.max(0, brand.cashLimit - before.today);
       if (p.amount > room)
         return room === 0
           ? `No more cash can be paid to this customer today: the limit of ${rupees(brand.cashLimit)} a day is used up. Pay by bank transfer or UPI.`
           : `Only ${rupees(room)} more can be paid in cash to this customer today (limit ${rupees(brand.cashLimit)} a day across all their tickets). Pay the rest by bank transfer or UPI.`;
-      if (before.total < brand.pmlaCash && before.total + p.amount >= brand.pmlaCash)
-        await audit(user.id, "Cash reporting threshold reached", `${kyc.legal_name} (${ticket.number}): total cash paid is now ${rupees(before.total + p.amount)}`, q);
+      const month = across.days30 + p.amount;
+      if (month >= policy.pmlaWarn)
+        await audit(user.id, month >= policy.pmlaAlert ? "Monthly cash alert" : "Monthly cash warning", `${kyc.legal_name} (${ticket.number}): cash in 30 days is now ${rupees(month)}. 7-day cash ${rupees(across.days7)}.`, q);
     } else {
       if (form.get("name_checked") !== "on") return "Tick that you checked the account holder's name shown by the bank or UPI app.";
       const accountNo = upi ? null : p.account_no, upiId = upi ? p.upi_id : null;
-      const held = accountNo ? await holdMatch({ accountNo }) : null;
+      const held = await holdMatch({ accountNo: accountNo ?? undefined, name: kyc?.legal_name, phone: ticket.phone, address: kyc?.address });
       if (held) {
         await audit(user.id, "Hold list match on payment", `${ticket.number}: account ending ${accountNo!.slice(-4)}. Entry: ${held.note}`, q);
         return "This bank account is on the hold list. Do not pay. Tell the owner now.";
@@ -200,10 +254,10 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
 
     await q(
       `insert into payments (ticket_id, mode, amount, holder_name, account_no, ifsc, upi_id, utr, name_matched,
-                             exception_reason, phone_key, id_key, paid_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+                             exception_reason, phone_key, id_key, paid_by, store_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [ticket.id, p.mode, p.amount, cash ? null : p.holder_name, cash || upi ? null : p.account_no, cash || upi ? null : p.ifsc,
-       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id],
+       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id, ticket.store_id],
     );
     const to = cash ? "" : upi ? ` to ${p.upi_id}` : ` to account ending ${p.account_no.slice(-4)}`;
     await logEvent(q, ticket.id, user.id, "Payment recorded",
@@ -242,18 +296,22 @@ export async function addHold(form: FormData) {
   const rawPhone = text(form, "phone", 20);
   const phone = rawPhone ? mobile(rawPhone) : "";
   const source = form.get("source") === "police" ? "police" : "internal";
+  const fir = text(form, "fir_number", 40), station = text(form, "police_station", 80);
+  if (source === "police" && (fir.length < 2 || station.length < 2)) fail("/app/holds", "A police hold needs the FIR or notice number and the police station.");
   if (phone === null) fail("/app/holds", "Enter a 10-digit mobile number, or leave the phone blank.");
   if (!name && !phone && !idNumber && !accountNo) fail("/app/holds", "Enter at least one of name, phone, ID number or bank account.");
   if (/^[0-9]{12}$/.test(idNumber)) fail("/app/holds", "Do not store a full Aadhaar number. Use a PAN or another ID number.");
   if (accountNo && !/^[0-9]{9,18}$/.test(accountNo)) fail("/app/holds", "A bank account number is 9 to 18 digits.");
   if (note.length < 5) fail("/app/holds", "Say why this person is on hold and who asked for it.");
-  await query(
-    "insert into hold_list (name, phone, id_number, account_no, source, note, added_by) values ($1,$2,$3,$4,$5,$6,$7)",
-    [name, phone, idNumber, accountNo, source, note, user.id],
+  const [{ id }] = await query<{ id: number }>(
+    `insert into hold_list (name, phone, id_number, account_no, source, note, added_by, fir_number, police_station)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+    [name, phone, idNumber, accountNo, source, note, user.id, fir || null, station || null],
   );
-  await audit(user.id, "Hold list entry added", `${[name, phone, mask(idNumber), mask(accountNo)].filter(Boolean).join(", ")} (${source}). ${note}`);
+  const hits = await ticketsMatchingHold(query, { phone: phone || undefined, idNumber, account: accountNo, name });
+  await audit(user.id, "Hold list entry added", `${[name, phone, mask(idNumber), mask(accountNo)].filter(Boolean).join(", ")} (${source}${fir ? `, FIR ${fir}` : ""}). ${note}. Past matches: ${hits.map((h) => `${h.number} ${h.lot_status ?? h.status}`).join(", ") || "none"}.`);
   revalidatePath("/app/holds");
-  redirect("/app/holds?saved=1");
+  redirect(`/app/holds?saved=1&added=${id}`);
 }
 
 export async function setHoldActive(form: FormData) {
@@ -282,14 +340,16 @@ export async function addDevice(form: FormData) {
     if (cls !== "I" && cls !== "II") fail("/app/settings", "Jewellery scales must be accuracy class I or II.");
     if (cert.length < 2) fail("/app/settings", "Enter the verification certificate number.");
     if (!isDate(on) || !isDate(until) || until < on) fail("/app/settings", "Enter the date the scale was verified and the date the certificate runs out.");
+    const storeId = await writeStoreId(owner);
     await query(
-      `insert into devices (kind, label, accuracy_class, certificate_no, verified_on, valid_until, location, added_by)
-       values ('scale', $1, $2, $3, $4::date, $5::date, $6, $7)`,
-      [label, cls, cert, on, until, location, owner.id],
+      `insert into devices (kind, label, accuracy_class, certificate_no, verified_on, valid_until, location, added_by, store_id)
+       values ('scale', $1, $2, $3, $4::date, $5::date, $6, $7, $8)`,
+      [label, cls, cert, on, until, location, owner.id, storeId],
     );
     await audit(owner.id, "Scale added", `${label}, class ${cls}, certificate ${cert}, valid until ${until}, ${location}`);
   } else {
-    await query("insert into devices (kind, label, added_by) values ('xrf', $1, $2)", [label, owner.id]);
+    const storeId = await writeStoreId(owner);
+    await query("insert into devices (kind, label, added_by, store_id) values ('xrf', $1, $2, $3)", [label, owner.id, storeId]);
     await audit(owner.id, "XRF machine added", label);
   }
   revalidatePath("/app", "layout");
@@ -325,6 +385,14 @@ export async function addCustody(form: FormData) {
   const type = text(form, "type", 12), bag = text(form, "bag_id", 40).toUpperCase(), note = text(form, "note", 200);
   if (!ticket.estimate_at) fail(path, "Custody is recorded for items that go for melting.");
   if (!(type in CUSTODY)) fail(path, "Choose what happened to the gold.");
+  const paid = ticket.paid > 0;
+  if (paid) {
+    if (user.role !== "owner") fail(path, "This ticket has been paid, so the custody trail is locked. Only the owner can add a note.");
+    if (type !== "note") fail(path, "After payment the custody trail cannot be changed. The owner can add a note, which is kept in the audit log.");
+    if (note.length < 3) fail(path, "Write the note.");
+  } else if (type === "note") {
+    fail(path, "Owner notes are for after the ticket has been paid.");
+  }
   if (type === "sealed" && bag.length < 3) fail(path, "Enter the number printed on the sealed bag.");
   if (type !== "sealed" && note.length < 3) fail(path, "Say who has the gold now, or where it is.");
   await tx(async (q) => {
@@ -332,6 +400,7 @@ export async function addCustody(form: FormData) {
       ticket.id, type, type === "sealed" ? bag : null, note, user.id,
     ]);
     await logEvent(q, ticket.id, user.id, `Custody: ${CUSTODY[type as keyof typeof CUSTODY]}`, type === "sealed" ? `Bag ${bag}. ${note}`.trim() : note);
+    if (type === "note") await audit(user.id, "Custody note after payment", `${ticket.number}: ${note}`, q);
   });
   revalidatePath(path);
   redirect(path);

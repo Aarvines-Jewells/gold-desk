@@ -1,16 +1,20 @@
 import "server-only";
 import { query, type Query } from "./db";
+import { viewStoreId } from "./scope";
+import { identityMatch, nameScore, nameTokens, type ComplianceSettings, DEFAULT_COMPLIANCE } from "./compliance-rules";
 import { phoneKey, type CustodyType, type ExtraTests, type IdType, type PayMode } from "./rules";
 import type { ItemQuote, RateConfig } from "./pricing";
 import type { User } from "./auth";
 
 export type Snapshot = { id: number; config: RateConfig; created_at: Date; created_by_name: string };
 
-export async function latestSnapshot(): Promise<Snapshot | null> {
+export async function latestSnapshot(storeId?: number | null): Promise<Snapshot | null> {
   const [row] = await query<Snapshot>(
     `select s.id, s.config, s.created_at, u.name as created_by_name
        from rate_snapshots s join users u on u.id = s.created_by
+      ${storeId ? "where s.store_id = $1" : ""}
       order by s.id desc limit 1`,
+    storeId ? [storeId] : [],
   );
   return row ?? null;
 }
@@ -81,6 +85,12 @@ export async function getBrand(): Promise<Brand> {
   return { ...DEFAULT_BRAND, ...(row?.value ?? {}) };
 }
 
+export async function getCompliance(): Promise<ComplianceSettings> {
+  const [row] = await query<{ value: Partial<ComplianceSettings> }>("select value from settings where key = 'compliance'");
+  const saved = row?.value ?? {};
+  return { ...DEFAULT_COMPLIANCE, ...saved };
+}
+
 export type Ticket = {
   id: number;
   number: string;
@@ -121,6 +131,29 @@ export type Ticket = {
   voucher_no: string | null;
   /** Melting charge agreed with the estimate, in rupees. */
   melt_fee: number | null;
+  bill_file: number | null;
+  gold_source: string | null;
+  gold_source_note: string | null;
+  cctv_camera: string | null;
+  cctv_at: Date | null;
+  melt_hold_until: Date | null;
+  lot_hold_until: string | null;
+  hold_override_by: number | null;
+  hold_override_reason: string | null;
+  legal_hold: boolean;
+  seized_at: Date | null;
+  left_at: Date | null;
+  left_reason: string | null;
+  velocity_note: string | null;
+  velocity_reviewed_by: number | null;
+  velocity_review_note: string | null;
+  store_id: number | null;
+  pincode: string;
+  sell_reason: string;
+  marketing_consent: boolean;
+  utm_source: string;
+  utm_medium: string;
+  utm_campaign: string;
   /** Rupees paid so far, not counting reversed payments. Only set by the list and single-ticket queries. */
   paid: number;
 };
@@ -145,35 +178,47 @@ export type Item = {
   scale_label: string | null;
   xrf_label: string | null;
   extra_tests: ExtraTests | null;
+  huid: string | null;
 };
 
 /** The rates a draft ticket is quoted on: the held rates while a hold runs, otherwise today's. */
 export const holdActive = (t: Pick<Ticket, "hold_snapshot_id" | "hold_until">) =>
   t.hold_snapshot_id !== null && t.hold_until !== null && new Date(t.hold_until).getTime() > Date.now();
 
-export async function draftSnapshot(t: Pick<Ticket, "hold_snapshot_id" | "hold_until">): Promise<Snapshot | null> {
+export async function draftSnapshot(t: Pick<Ticket, "hold_snapshot_id" | "hold_until" | "store_id">): Promise<Snapshot | null> {
   if (holdActive(t)) return snapshotById(t.hold_snapshot_id!);
-  return latestSnapshot();
+  return latestSnapshot(t.store_id);
 }
 
 const TICKET_COLS = `t.*, u.name as created_by_name,
   (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid,
   (select v.number from vouchers v where v.ticket_id = t.id) as voucher_no`;
 
-/** Field executives see only their own tickets. */
+/** Field executives see only their own tickets. Everyone except the owner is held to their store. */
 function scope(user: User, n: number) {
-  return user.role === "field" ? { sql: ` and t.created_by = $${n}`, params: [user.id] } : { sql: "", params: [] };
+  if (user.role === "owner") return { sql: "", params: [] as unknown[] };
+  const store = ` and t.store_id = (select store_id from users where id = $${n})`;
+  return user.role === "field"
+    ? { sql: ` and t.created_by = $${n}${store}`, params: [user.id] }
+    : { sql: store, params: [user.id] };
 }
 
 export async function listTickets(user: User, search = ""): Promise<Ticket[]> {
   const s = scope(user, 1);
   const params: unknown[] = [...s.params];
   let where = "";
+  const storeId = user.role === "owner" ? await viewStoreId(user) : null;
+  if (storeId) {
+    params.push(storeId);
+    where += ` and t.store_id = $${params.length}`;
+  } else if (user.role === "owner") {
+    where += " and coalesce((select is_test from stores where id = t.store_id), false) = false";
+  }
   const term = search.trim().slice(0, 60);
   if (term) {
     params.push("%" + term.replace(/[\\%_]/g, "\\$&") + "%");
     const n = params.length;
-    where = ` and (t.number ilike $${n} or t.customer_name ilike $${n} or t.phone ilike $${n})`;
+    where += ` and (t.number ilike $${n} or t.customer_name ilike $${n} or t.phone ilike $${n})`;
   }
   return query<Ticket>(
     `select ${TICKET_COLS} from tickets t join users u on u.id = t.created_by
@@ -197,7 +242,7 @@ export async function getItems(ticketId: number): Promise<Item[]> {
             deduct_weight::float8 as deduct_weight,
             (gross_weight - deduct_weight)::float8 as net_weight,
             purity::float8 as purity, purity_source, calc, payout, stage,
-            weigh_2::float8 as weigh_2, readings, photo_file, extra_tests,
+            weigh_2::float8 as weigh_2, readings, photo_file, extra_tests, huid,
             (select label from devices d where d.id = scale_id) as scale_label,
             (select label from devices d where d.id = xrf_id) as xrf_label
        from ticket_items where ticket_id = $1 order by id`,
@@ -239,13 +284,14 @@ export type Kyc = {
   data_consent: boolean;
   id_file: number | null;
   photo_file: number | null;
+  form97_file: number | null;
   verified_by: number | null;
   verified_by_name: string | null;
   verified_at: Date | null;
 };
 
 const KYC_COLS = `k.ticket_id, k.legal_name, to_char(k.dob, 'YYYY-MM-DD') as dob, k.address, k.id_type, k.id_number,
-  k.aadhaar_last4, k.aadhaar_consent, k.data_consent, k.id_file, k.photo_file, k.verified_by, k.verified_at,
+  k.aadhaar_last4, k.aadhaar_consent, k.data_consent, k.id_file, k.photo_file, k.form97_file, k.verified_by, k.verified_at,
   v.name as verified_by_name`;
 
 export async function getKyc(ticketId: number): Promise<Kyc | null> {
@@ -331,6 +377,7 @@ export async function otherNamesOnAccount(q: Query, ticketId: number, accountNo:
 export type Hold = {
   id: number; name: string; phone: string; id_number: string; account_no: string;
   source: "police" | "internal"; note: string; active: boolean; added_by_name: string | null; added_at: Date;
+  fir_number: string | null; police_station: string | null; notice_file: number | null;
 };
 
 export async function listHolds(): Promise<Hold[]> {
@@ -339,18 +386,21 @@ export async function listHolds(): Promise<Hold[]> {
   );
 }
 
-/** The first active hold-list entry that matches any of the given details. Names are compared loosely by the caller. */
-export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string }): Promise<Hold | null> {
-  const [row] = await query<Hold>(
-    `select h.*, null as added_by_name from hold_list h
-      where h.active and (
-        ($1::text <> '' and right(regexp_replace(h.phone, '[^0-9]', '', 'g'), 10) = $1)
-        or ($2::text <> '' and upper(h.id_number) = $2)
-        or ($3::text <> '' and h.account_no = $3))
-      limit 1`,
-    [d.phone ? phoneKey(d.phone) : "", (d.idNumber ?? "").toUpperCase(), d.accountNo ?? ""],
-  );
-  return row ?? null;
+/**
+ * The first active hold that matches this person. Phone, ID and account are exact after normalisation.
+ * A name matches when the same words appear, so a reordered name is still caught. Date of birth is not on the hold list.
+ */
+export async function holdMatch(d: { phone?: string; idNumber?: string; accountNo?: string; name?: string; address?: string }): Promise<Hold | null> {
+  const holds = await query<Hold>("select h.*, null as added_by_name from hold_list h where h.active");
+  for (const h of holds) {
+    const why = identityMatch(
+      { phone: d.phone, idNumber: d.idNumber, account: d.accountNo, name: d.name, address: d.address },
+      { phone: h.phone, idNumber: h.id_number, account: h.account_no, name: h.name },
+    );
+    const named = d.name && h.name && nameTokens(d.name).length >= 2 && nameScore(d.name, h.name) >= 1;
+    if (why.length > 0 || named) return h;
+  }
+  return null;
 }
 
 export async function holdNames(): Promise<string[]> {
@@ -370,15 +420,16 @@ export async function listAudit(limit = 300): Promise<Audit[]> {
 }
 
 export type RegisterRow = {
-  id: number; number: string; signed_at: Date; customer_name: string; phone: string; total: number; paid: number;
+  id: number; number: string; signed_at: Date; customer_name: string; phone: string; total: number | null; paid: number;
   legal_name: string | null; address: string | null; id_type: IdType | null; id_number: string | null; aadhaar_last4: string | null;
-  staff: string; items: string; gross: number; net: number; fine: number; payments: string;
+  staff: string; items: string | null; gross: number | null; net: number | null; fine: number | null; payments: string;
+  status: string; left_reason: string | null;
 };
 
 /** Every completed purchase signed between two India dates (inclusive), oldest first. */
-export async function purchaseRegister(from: string, to: string): Promise<RegisterRow[]> {
+export async function purchaseRegister(from: string, to: string, storeId?: number | null): Promise<RegisterRow[]> {
   return query<RegisterRow>(
-    `select t.id, t.number, t.signed_at, t.customer_name, t.phone, t.total,
+    `select t.id, t.number, coalesce(t.signed_at, t.left_at, t.created_at) as signed_at, t.customer_name, t.phone, t.total, t.status, t.left_reason,
             (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid,
             k.legal_name, k.address, k.id_type, k.id_number, k.aadhaar_last4, u.name as staff,
             i.items, i.gross, i.net, i.fine,
@@ -387,17 +438,21 @@ export async function purchaseRegister(from: string, to: string): Promise<Regist
        from tickets t
        join users u on u.id = t.created_by
        left join ticket_kyc k on k.ticket_id = t.id
-       join lateral (
+       left join lateral (
          select string_agg(it.description || ' ' || (it.gross_weight - it.deduct_weight)::numeric(10,2) || ' g at ' || it.purity || '%', '; ' order by it.id) as items,
                 sum(it.gross_weight)::float8 as gross, sum(it.gross_weight - it.deduct_weight)::float8 as net,
                 sum((it.gross_weight - it.deduct_weight) * it.purity / 100)::float8 as fine
            from ticket_items it
           where it.ticket_id = t.id and it.stage = case when t.estimate_at is null then 'quote' else 'melt' end
        ) i on true
-      where t.status = 'signed'
-        and (t.signed_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date
-      order by t.signed_at`,
-    [from, to],
+      where (
+          (t.status = 'signed' and (t.signed_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date)
+          or (t.status = 'declined' and (t.created_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date)
+          or (t.left_at is not null and (t.left_at at time zone 'Asia/Kolkata')::date between $1::date and $2::date)
+        )
+        and ($3::int is null or t.store_id = $3)
+      order by coalesce(t.signed_at, t.left_at, t.created_at)`,
+    [from, to, storeId ?? null],
   );
 }
 
@@ -409,12 +464,15 @@ export type Device = {
   last_check_on: string | null; check_passed: boolean | null; active: boolean;
 };
 
-export async function listDevices(): Promise<Device[]> {
+export async function listDevices(storeId?: number | null): Promise<Device[]> {
   return query<Device>(
     `select id, kind, label, accuracy_class, certificate_no, to_char(verified_on, 'YYYY-MM-DD') as verified_on,
             to_char(valid_until, 'YYYY-MM-DD') as valid_until, location, to_char(last_check_on, 'YYYY-MM-DD') as last_check_on,
             check_passed, active
-       from devices order by kind, active desc, id`,
+       from devices
+      where ($1::int is null or store_id = $1)
+      order by kind, active desc, id`,
+    [storeId ?? null],
   );
 }
 

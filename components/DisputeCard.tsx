@@ -40,7 +40,7 @@ export function DisputeCard({ ticketId, disputes, canOpen, senior, isOwner, canR
           {d.return_signature && (
             <figure className="mt-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={d.return_signature} alt="Customer signature for the gold handed back" className="max-w-xs rounded border border-stone-200" />
+              <img src={d.return_signature} alt="Customer signature for the gold handed back" className="h-auto max-w-full rounded border border-stone-200" />
               <figcaption className="mt-1 text-xs text-stone-600">Customer signed for the melted gold handed back</figcaption>
             </figure>
           )}

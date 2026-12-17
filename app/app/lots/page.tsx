@@ -4,13 +4,15 @@ import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { SENIOR, requireUser } from "@/lib/auth";
 import { listLots, stockSummary, ticketsForLot } from "@/lib/books-data";
+import { viewStoreId } from "@/lib/scope";
 import { inr, when } from "@/lib/format";
 
 const STATUS = { open: "Open", dispatched: "Sent, payment awaited", settled: "Settled" } as const;
 
 export default async function LotsPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  await requireUser(SENIOR);
-  const [{ error }, lots, free, stock] = await Promise.all([searchParams, listLots(), ticketsForLot(), stockSummary()]);
+  const user = await requireUser(SENIOR);
+  const storeId = await viewStoreId(user);
+  const [{ error }, lots, free, stock] = await Promise.all([searchParams, listLots(storeId), ticketsForLot(undefined, storeId), stockSummary(storeId)]);
   const g = (n: number) => `${n.toFixed(3)} g`;
   const inHand = stock.unpaid + stock.loose + stock.open;
   return (

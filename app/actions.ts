@@ -7,12 +7,15 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
-import { DEFAULT_BRAND, draftSnapshot, getBrand, holdActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
+import { getStore, writeStoreId } from "@/lib/scope";
+import { DEFAULT_BRAND, draftSnapshot, getBrand, getCompliance, holdActive as rateHoldActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
 import { financialYear, invoiceNumber } from "@/lib/books";
 import { hasOpenDispute } from "@/lib/books-data";
 import { stageTotals } from "@/lib/melt";
 import { configForFine, fineGrams, quoteItem, validateConfig, type RateConfig } from "@/lib/pricing";
+import { addDays, holdActive } from "@/lib/compliance-rules";
 import { FLAGS, densityOf, extraTestProblem, fineDropPercent, mobile, readingStats, scaleUsable, signBlockers, todayIST, weighProblem, xrfUsable, type ExtraTests } from "@/lib/rules";
+import { velocityForTicket, selfKeys } from "@/lib/watch";
 import { audit, fail, logEvent, openTicket, rupees } from "@/lib/server";
 
 // ---------- login ----------
@@ -81,7 +84,8 @@ export async function publishRates(_prev: string | null, form: FormData): Promis
   if (!cfg.slabs || cfg.slabs.length === 0) delete cfg.slabs;
   const err = validateConfig(cfg);
   if (err) return err;
-  await query("insert into rate_snapshots (config, created_by) values ($1::text::jsonb, $2)", [JSON.stringify(cfg), user.id]);
+  const storeId = Number(form.get("store_id")) || await writeStoreId(user);
+  await query("insert into rate_snapshots (config, created_by, store_id) values ($1::text::jsonb, $2, $3)", [JSON.stringify(cfg), user.id, storeId]);
   revalidatePath("/", "layout");
   redirect("/app/rates?saved=1");
 }
@@ -158,8 +162,9 @@ export async function createUser(form: FormData) {
   const { name, email, role, password } = parsed.data!;
   const [exists] = await query("select 1 from users where email = $1", [email]);
   if (exists) fail("/app/settings", "That email already has an account.");
-  await query("insert into users (email, name, role, password_hash) values ($1,$2,$3,$4)", [
-    email, name, role, await bcrypt.hash(password, 12),
+  const storeId = await writeStoreId(owner);
+  await query("insert into users (email, name, role, password_hash, store_id) values ($1,$2,$3,$4,$5)", [
+    email, name, role, await bcrypt.hash(password, 12), storeId,
   ]);
   await audit(owner.id, "Staff member added", `${name} (${email}) as ${role}`);
   revalidatePath("/app/settings");
@@ -188,6 +193,11 @@ const customerSchema = z.object({
   source: z.enum(["walk-in", "whatsapp", "google", "referral", "instagram", "other"]),
   visit_type: z.enum(["shop", "doorstep"]),
   address: z.string().trim().max(300).optional(),
+  pincode: z.string().trim().max(6).optional(),
+  sell_reason: z.string().trim().max(40).optional(),
+  utm_source: z.string().trim().max(80).optional(),
+  utm_medium: z.string().trim().max(80).optional(),
+  utm_campaign: z.string().trim().max(80).optional(),
 });
 
 function customerProblem(form: FormData) {
@@ -203,7 +213,9 @@ function customerProblem(form: FormData) {
   const phone = mobile(parsed.data.phone);
   if (!phone) return { error: "Enter a 10-digit Indian mobile number starting with 6, 7, 8 or 9." };
   if (parsed.data.visit_type === "doorstep" && !parsed.data.address) return { error: "A doorstep visit needs an address." };
-  return { data: { ...parsed.data, phone } };
+  const pin = parsed.data.pincode ?? "";
+  if (pin && !/^[1-9][0-9]{5}$/.test(pin)) return { error: "The PIN code is 6 digits." };
+  return { data: { ...parsed.data, phone, pincode: pin } };
 }
 
 export type TicketFormState = { error: string; values: Record<string, string> } | null;
@@ -214,25 +226,40 @@ export async function createTicket(_prev: TicketFormState, form: FormData): Prom
   if (!r.data) {
     // Hand back what was typed, so nothing has to be entered twice.
     const values: Record<string, string> = {};
-    for (const k of ["customer_name", "phone", "source", "visit_type", "address"]) values[k] = String(form.get(k) ?? "").slice(0, 300);
+    for (const k of ["customer_name", "phone", "source", "visit_type", "address", "pincode", "sell_reason"]) values[k] = String(form.get(k) ?? "").slice(0, 300);
     return { error: r.error, values };
   }
   const d = r.data;
-  const held = await holdMatch({ phone: d.phone });
+  const held = await holdMatch({ phone: d.phone, name: d.customer_name, address: d.address });
   if (held) {
     await audit(user.id, "Hold list match: ticket refused", `Phone ${d.phone}, name given ${d.customer_name}. Entry: ${held.note}`);
     const values: Record<string, string> = {};
-    for (const k of ["customer_name", "phone", "source", "visit_type", "address"]) values[k] = String(form.get(k) ?? "").slice(0, 300);
+    for (const k of ["customer_name", "phone", "source", "visit_type", "address", "pincode", "sell_reason"]) values[k] = String(form.get(k) ?? "").slice(0, 300);
     return { error: "This phone number is on the hold list. Do not buy from this person. Tell the owner now.", values };
   }
+  const storeId = await writeStoreId(user);
+  const consent = form.get("marketing_consent") === "on";
   const id = await tx(async (q) => {
     const [{ id }] = await q<{ id: number }>(
-      `insert into tickets (customer_name, phone, source, visit_type, address, created_by)
-       values ($1,$2,$3,$4,$5,$6) returning id`,
-      [d.customer_name, d.phone, d.source, d.visit_type, d.address || null, user.id],
+      `insert into tickets (customer_name, phone, source, visit_type, address, created_by, store_id,
+                            pincode, sell_reason, marketing_consent, utm_source, utm_medium, utm_campaign)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`,
+      [d.customer_name, d.phone, d.source, d.visit_type, d.address || null, user.id, storeId,
+       d.pincode || "", (d.sell_reason ?? "").slice(0, 40), consent,
+       (d.utm_source ?? "").slice(0, 80), (d.utm_medium ?? "").slice(0, 80), (d.utm_campaign ?? "").slice(0, 80)],
     );
     await q("update tickets set number = $1 where id = $2", ["GD-" + String(id).padStart(5, "0"), id]);
-    await logEvent(q, id, user.id, "Ticket created");
+    await logEvent(q, id, user.id, "Ticket created", d.source);
+    const [lead] = await q<{ id: number }>(
+      "select id from leads where right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = $1 and store_id = $2 order by id desc limit 1",
+      [d.phone, storeId],
+    );
+    if (lead) await q("update leads set status = case when status = 'won' then status else 'booked' end, ticket_id = $1 where id = $2", [id, lead.id]);
+    else await q(
+      `insert into leads (store_id, name, phone, channel, source, status, ticket_id, marketing_consent, pincode, created_by)
+       values ($1,$2,$3,$4,$5,'booked',$6,$7,$8,$9)`,
+      [storeId, d.customer_name, d.phone, d.visit_type === "doorstep" ? "doorstep" : d.source === "whatsapp" ? "whatsapp" : "walkin", d.source, id, consent, d.pincode || "", user.id],
+    );
     return id;
   });
   redirect(`/app/tickets/${id}`);
@@ -271,7 +298,7 @@ const MAX_WEIGHT = 5000;
 
 export type ItemFormState = { error: string; values: Record<string, string> } | null;
 
-const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id", "water_weight", "cut_test", "test_note"];
+const ITEM_KEYS = ["description", "gross_weight", "weigh_2", "deduct_weight", "purity", "purity_2", "purity_3", "purity_source", "scale_id", "xrf_id", "water_weight", "cut_test", "test_note", "huid"];
 
 /** Reads a photo sent by PhotoInput. Null when it is missing or not a JPEG of a sane size. */
 function readJpeg(raw: FormDataEntryValue | null) {
@@ -309,6 +336,8 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
   const [brand, devices, custody] = await Promise.all([getBrand(), listDevices(), melt ? getCustody(ticket.id) : []]);
   if (melt && !custody.some((c) => c.type === "sealed"))
     return back("Record the sealed bag number under Custody before entering a melt result.");
+  if (melt && holdActive(todayIST(), ticket.melt_hold_until ? new Date(ticket.melt_hold_until).toISOString() : null, ticket.hold_override_by !== null))
+    return back(`Melting is available from ${new Date(ticket.melt_hold_until!).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}. This wait is a shop setting, not a legal rule. Only the owner can shorten it, and they must write why.`);
   const weighing = weighProblem(gross, second, brand.weighSpread);
   if (weighing) return back(weighing);
 
@@ -361,10 +390,10 @@ export async function addItem(_prev: ItemFormState, form: FormData): Promise<Ite
     );
     await q(
       `insert into ticket_items (ticket_id, description, gross_weight, deduct_weight, purity, purity_source, stage,
-                                 weigh_2, scale_id, xrf_id, readings, photo_file, extra_tests)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12,$13::text::jsonb)`,
+                                 weigh_2, scale_id, xrf_id, readings, photo_file, extra_tests, huid)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12,$13::text::jsonb,$14)`,
       [ticket.id, description, gross, deduct, purity, source, melt ? "melt" : "quote", second, scaleId, xrfId, JSON.stringify(readings), fileId,
-        Object.keys(extra).length > 0 ? JSON.stringify(extra) : null],
+        Object.keys(extra).length > 0 ? JSON.stringify(extra) : null, String(form.get("huid") ?? "").trim().slice(0, 20) || null],
     );
     await logEvent(q, ticket.id, user.id, melt ? "Melt result added" : "Item added",
       `${itemLine(d)}, tested by ${source}${readings.length > 1 ? ` (${readings.length} readings, ${spread.toFixed(2)} points apart)` : ""}, second weighing ${second.toFixed(3)} g${extra.density ? `, density ${extra.density}` : ""}${extra.cut ? `, cut test ${extra.cut === "pass" ? "passed" : "FAILED"}` : ""}`);
@@ -433,10 +462,14 @@ function meltDrop(all: Item[]) {
 
 /** Stops a signature while KYC, red flags, the PAN rule or a melt loss still need attention. */
 async function mustBeClearToSign(ticket: Ticket, path: string, total: number, all: Item[], finalAfterMelt: boolean) {
-  const [kyc, brand] = await Promise.all([getKyc(ticket.id), getBrand()]);
+  const [kyc, brand, policy] = await Promise.all([getKyc(ticket.id), getBrand(), getCompliance()]);
+  const quote = all.filter((it) => it.stage === "quote");
+  const velocity = await velocityForTicket(query, ticket.id, selfKeys(ticket, kyc), quote.map((it) => ({ gross: it.gross_weight })), policy, brand.cashLimit);
   const blockers = signBlockers({
-    kyc, total, panGate: brand.panGate,
+    kyc, total, panGate: brand.panGate, form97OnFile: !!kyc?.form97_file,
     flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    goldSource: ticket.gold_source, sourceRequired: true,
+    velocityReview: velocity.needsReview && ticket.velocity_reviewed_by === null,
     melt: finalAfterMelt
       ? { dropPercent: meltDrop(all), threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null }
       : undefined,
@@ -466,19 +499,30 @@ export async function signTicket(form: FormData) {
   // The customer signs for the figures on screen. If they moved meanwhile, show the new quote first.
   if (snap!.id !== Number(form.get("snapshot_id")) || total !== Number(form.get("total")))
     fail(path, "The figures changed while this ticket was open. Review the updated quote and sign again.");
+  const store = ticket.store_id ? await getStore(ticket.store_id) : null;
+  const prefix = !store || store.code === "GGN" ? "PV" : `${store.voucher_prefix}/${store.code}`;
+  const lotReady = addDays(todayIST(), (await getCompliance()).holdDays);
   await tx(async (q) => {
     await freezeQuotes(q, rates, items);
     await logEvent(q, ticket.id, user.id, melt ? "Final payout accepted and signed" : "Quote accepted and signed", rupees(total));
     await q(
       `update tickets set status = 'signed', snapshot_id = $1, total = $2, signature = $3,
-              signed_at = now(), verify_code = $4 where id = $5 and status = $6`,
-      [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id, ticket.status],
+              signed_at = now(), verify_code = $4, lot_hold_until = $7::date,
+              cctv_at = coalesce(cctv_at, now()), cctv_camera = coalesce(nullif(cctv_camera, ''), 'counter')
+        where id = $5 and status = $6`,
+      [snap!.id, total, signature, randomBytes(9).toString("base64url"), ticket.id, ticket.status, lotReady],
     );
     // One series per financial year. The lock keeps two signatures at the same moment from taking the same number.
     await q("lock table vouchers in exclusive mode");
     const fy = financialYear(todayIST());
-    const [{ seq }] = await q<{ seq: number }>("select coalesce(max(seq), 0)::int + 1 as seq from vouchers where fy = $1", [fy]);
-    await q("insert into vouchers (ticket_id, fy, seq, number) values ($1,$2,$3,$4)", [ticket.id, fy, seq, invoiceNumber("PV", fy, seq)]);
+    const [{ seq }] = await q<{ seq: number }>(
+      "select coalesce(max(seq), 0)::int + 1 as seq from vouchers where fy = $1 and store_id is not distinct from $2",
+      [fy, ticket.store_id],
+    );
+    await q("insert into vouchers (ticket_id, fy, seq, number, store_id) values ($1,$2,$3,$4,$5)", [
+      ticket.id, fy, seq, invoiceNumber(prefix, fy, seq), ticket.store_id,
+    ]);
+    await q("update leads set status = 'won' where ticket_id = $1 and status <> 'lost'", [ticket.id]);
   });
   revalidatePath(path);
   redirect(path);
@@ -488,7 +532,7 @@ export async function signTicket(form: FormData) {
 export async function acceptEstimate(form: FormData) {
   const { user, ticket, path } = await openTicket(form);
   const signature = readSignature(form, path);
-  const [snap, brand] = await Promise.all([draftSnapshot(ticket), getBrand()]);
+  const [snap, brand, policy] = await Promise.all([draftSnapshot(ticket), getBrand(), getCompliance()]);
   if (!snap) fail(path, "No rates are published yet.");
   const items = await getItems(ticket.id);
   if (items.length === 0) fail(path, "Add at least one item first.");
@@ -506,9 +550,12 @@ export async function acceptEstimate(form: FormData) {
     await logEvent(q, ticket.id, user.id, "Estimate accepted, melting agreed", `Estimate Rs ${total.toLocaleString("en-IN")}${brand.meltFee > 0 ? `. Melting charge of Rs ${brand.meltFee.toLocaleString("en-IN")} agreed if the final payout is refused` : ""}`);
     await q(
       `update tickets set status = 'melting', snapshot_id = $1, estimate_total = $2, estimate_signature = $3,
-              estimate_at = now(), melt_fee = $5 where id = $4 and status = 'draft'`,
-      [snap!.id, total, signature, ticket.id, brand.meltFee],
+              estimate_at = now(), melt_fee = $5, melt_hold_until = now() + make_interval(days => $6),
+              cctv_at = coalesce(cctv_at, now()), cctv_camera = coalesce(nullif(cctv_camera, ''), 'counter')
+        where id = $4 and status = 'draft'`,
+      [snap!.id, total, signature, ticket.id, brand.meltFee, policy.holdDays],
     );
+    await logEvent(q, ticket.id, user.id, "Holding period started", `Melting is available after ${policy.holdDays} days. This is a shop setting, not a legal rule.`);
   });
   revalidatePath(path);
   redirect(path);
@@ -643,7 +690,7 @@ export async function startVisit(form: FormData) {
 /** Keeps today's rates for this ticket for the number of hours the owner allows. Once per ticket. */
 export async function holdRate(form: FormData) {
   const { user, ticket, path } = await openTicket(form);
-  const [brand, snap, items] = await Promise.all([getBrand(), latestSnapshot(), getItems(ticket.id)]);
+  const [brand, snap, items] = await Promise.all([getBrand(), latestSnapshot(ticket.store_id), getItems(ticket.id)]);
   if (!(brand.holdHours > 0)) fail(path, "Rate holds are switched off.");
   if (ticket.hold_until) fail(path, "The rate has already been held once on this ticket.");
   if (!snap) fail(path, "No rates are published yet.");
@@ -661,7 +708,7 @@ export async function holdRate(form: FormData) {
 /** Ends a rate hold early. The ticket goes back to today's rates. */
 export async function releaseHold(form: FormData) {
   const { user, ticket, path } = await openTicket(form, ["draft"], SENIOR);
-  if (!holdActive(ticket)) fail(path, "There is no running rate hold on this ticket.");
+  if (!rateHoldActive(ticket)) fail(path, "There is no running rate hold on this ticket.");
   await tx(async (q) => {
     await q("update tickets set hold_until = now() where id = $1 and status = 'draft'", [ticket.id]);
     await logEvent(q, ticket.id, user.id, "Rate hold ended early");

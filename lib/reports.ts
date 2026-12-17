@@ -1,7 +1,7 @@
 import "server-only";
 import { query } from "./db";
 
-export type Filters = { from: string; to: string; source: string; staff: number | null };
+export type Filters = { from: string; to: string; source: string; staff: number | null; storeId?: number | null };
 
 export type TicketRow = {
   id: number; number: string; signed_at: Date; day: string; source: string; staff: string; customer: string;
@@ -19,6 +19,7 @@ function extra(f: Filters) {
   const params: unknown[] = [f.from, f.to];
   if (f.source) { params.push(f.source); sql += " and t.source = $" + params.length; }
   if (f.staff) { params.push(f.staff); sql += " and t.created_by = $" + params.length; }
+  if (f.storeId) { params.push(f.storeId); sql += " and t.store_id = $" + params.length; }
   return { sql, params };
 }
 

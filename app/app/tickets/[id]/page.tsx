@@ -25,7 +25,13 @@ import { query } from "@/lib/db";
 import { inr, inr2, when } from "@/lib/format";
 import { averagePurity, changePercent, stageTotals } from "@/lib/melt";
 import { configForFine, fineGrams, hasSlabs, quoteItem, slabIndex, slabLabel, type ItemQuote, type RateConfig } from "@/lib/pricing";
-import { FLAGS, extraTestProblem, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
+import { saveBill } from "@/app/compliance";
+import { saveCctv, saveSource, overrideHold, reviewVelocity, markLeft } from "@/app/police";
+import { PhotoInput } from "@/components/PhotoInput";
+import { GOLD_SOURCES, holdActive as custodyHold } from "@/lib/compliance-rules";
+import { getCompliance } from "@/lib/data";
+import { FLAGS, OWNERSHIP_DECLARATION, extraTestProblem, fineDropPercent, kycMissing, phoneKey, sameName, scaleUsable, signBlockers, todayIST, xrfUsable, type Flag } from "@/lib/rules";
+import { linkedVisits, selfKeys, velocityForTicket } from "@/lib/watch";
 
 const STATUS_TEXT = {
   draft: "draft",
@@ -59,7 +65,7 @@ export default async function TicketPage({
     getKyc(ticket.id),
     status === "signed" ? getPayments(ticket.id) : [],
     holdNames(),
-    listDevices(),
+    listDevices(ticket.store_id),
     ticket.estimate_at !== null ? getCustody(ticket.id) : [],
   ]);
   const [disputes, exchanges, inLot] = await Promise.all([
@@ -106,8 +112,16 @@ export default async function TicketPage({
   const drop = fineDropPercent(est.fine, fin.fine);
   const needsVarianceApproval = status === "melting" && meltItems.length > 0 && drop > brand.varianceLimit && ticket.variance_approved_by === null;
   // Everything that still stands between the customer and a signature.
+  const policy = await getCompliance();
+  const person = selfKeys(ticket, kyc);
+  const velocity = await velocityForTicket(query, ticket.id, person, quoteItems.map((it) => ({ gross: it.gross_weight })), policy, brand.cashLimit);
+  const earlierPhotos = senior ? (await linkedVisits(query, person, ticket.id, policy)).tickets.filter((t) => t.photo) : [];
+  const meltWaiting = status === "melting" && custodyHold(today, ticket.melt_hold_until ? new Date(ticket.melt_hold_until).toISOString() : null, ticket.hold_override_by !== null);
   const blockers = signBlockers({
-    kyc, total: finalTotal, panGate: brand.panGate, flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    kyc, total: finalTotal, panGate: brand.panGate, form97OnFile: !!kyc?.form97_file,
+    flags: ticket.flags, flagsReviewed: ticket.flags_reviewed_by !== null,
+    goldSource: ticket.gold_source, sourceRequired: true,
+    velocityReview: velocity.needsReview && ticket.velocity_reviewed_by === null,
     melt: status === "melting" ? { dropPercent: drop, threshold: brand.varianceLimit, approved: ticket.variance_approved_by !== null } : undefined,
   });
   if (disputeOpen) blockers.push("A dispute is open. The owner or a manager must close it first.");
@@ -129,8 +143,9 @@ export default async function TicketPage({
   );
   const statusText = status === "signed" ? (ticket.paid >= (ticket.total ?? 0) ? "signed and paid" : "signed, payment due") : STATUS_TEXT[status];
 
+  const custodyLocked = ticket.paid > 0;
   return (
-    <>
+    <div className="min-w-0 max-w-full overflow-x-clip">
       <Notice error={error} />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -282,7 +297,12 @@ export default async function TicketPage({
         )}
       </section>
 
-      {melted && <CustodyCard ticketId={ticket.id} events={custody} canAdd={canWrite && status !== "void"} />}
+      {melted && (
+        <CustodyCard
+          ticketId={ticket.id} events={custody} locked={custodyLocked} isOwner={user.role === "owner"}
+          canAdd={(!custodyLocked && canWrite && status !== "void") || (custodyLocked && user.role === "owner")}
+        />
+      )}
 
       {melted && (
         <DisputeCard
@@ -390,6 +410,74 @@ export default async function TicketPage({
         </section>
       )}
 
+      {ticket.seized_at && <p className="mb-4 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm font-semibold text-red-900">Seized. This gold is out of stock and out of lots.</p>}
+      {ticket.legal_hold && !ticket.seized_at && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm">Under a police enquiry. Do not melt, lot, or destroy the record.</p>}
+      {(status === "draft" || status === "melting") && canWrite && (
+        <section className="card mb-4">
+          <h2 className="mb-2 font-semibold">Where the gold came from</h2>
+          <form action={saveSource} className="grid gap-3">
+            <input type="hidden" name="ticket_id" value={ticket.id} />
+            <label className="text-sm">Source
+              <select className="input" name="gold_source" defaultValue={ticket.gold_source ?? ""}>
+                <option value="">Choose</option>
+                {Object.entries(GOLD_SOURCES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+              </select>
+            </label>
+            <label className="text-sm">Note, if other<input className="input" name="gold_source_note" defaultValue={ticket.gold_source_note ?? ""} /></label>
+            <SubmitButton className="btn-ghost" pendingText="Saving…">Save source</SubmitButton>
+          </form>
+          <form action={saveCctv} className="mt-3 flex gap-2">
+            <input type="hidden" name="ticket_id" value={ticket.id} />
+            <input className="input" name="cctv_camera" placeholder="Camera or counter" defaultValue={ticket.cctv_camera ?? ""} />
+            <SubmitButton className="btn-ghost" pendingText="Saving…">Save CCTV</SubmitButton>
+          </form>
+          {ticket.cctv_at && <p className="mt-1 text-xs text-stone-500">CCTV time {when(ticket.cctv_at)}.</p>}
+          <form action={saveBill} className="mt-3">
+            <input type="hidden" name="ticket_id" value={ticket.id} />
+            <PhotoInput name="bill" label="Photo of a purchase bill, if they have one" camera="environment" onFile={ticket.bill_file !== null} />
+            <SubmitButton className="btn-ghost mt-2" pendingText="Saving…">Save the bill photo</SubmitButton>
+          </form>
+        </section>
+      )}
+      {earlierPhotos.length > 0 && (
+        <section className="card mb-4">
+          <h2 className="mb-2 font-semibold">Compare with an earlier photo</h2>
+          <ul className="space-y-1 text-sm">
+            {earlierPhotos.map((p) => (
+              <li key={p.id}><a className="text-amber-800 underline" href={`/app/files/${p.photo}`}>{p.number}</a> · matched on {p.why}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {velocity.needsReview && (status === "draft" || status === "melting") && (
+        <section className="card mb-4">
+          <h2 className="mb-2 font-semibold">Repeat or structuring check</h2>
+          <ul className="mb-2 list-disc pl-5 text-sm">{velocity.flags.map((f) => <li key={f.code}>{f.text} Cash in 7 days Rs {velocity.cash7.toLocaleString("en-IN")}. Cash in 30 days Rs {velocity.cash30.toLocaleString("en-IN")}.</li>)}</ul>
+          <p className="mb-2 text-sm text-stone-600">Cash payout is blocked. Pay by bank, or decline. A manager must write what they checked before the customer signs. Do not tell the seller this is a report.</p>
+          {senior && ticket.velocity_reviewed_by === null && (
+            <form action={reviewVelocity} className="flex gap-2">
+              <input type="hidden" name="ticket_id" value={ticket.id} />
+              <input className="input" name="velocity_review_note" placeholder="What you checked" required minLength={5} />
+              <SubmitButton className="btn" pendingText="Saving…">Review</SubmitButton>
+            </form>
+          )}
+        </section>
+      )}
+      {meltWaiting && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm">Melting is available from {when(ticket.melt_hold_until!)}. This wait is a shop setting, not a law.</p>}
+      {user.role === "owner" && (ticket.melt_hold_until || ticket.lot_hold_until) && (
+        <form action={overrideHold} className="card mb-4 flex gap-2">
+          <input type="hidden" name="ticket_id" value={ticket.id} />
+          <input className="input" name="reason" placeholder="Why shorten the holding period" required minLength={5} />
+          <SubmitButton className="btn-ghost" pendingText="Saving…">Override the hold</SubmitButton>
+        </form>
+      )}
+      {(status === "draft" || status === "melting") && canWrite && (
+        <form action={markLeft} className="mb-4 flex gap-2">
+          <input type="hidden" name="ticket_id" value={ticket.id} />
+          <input className="input" name="reason" placeholder="Seller left: reason" />
+          <SubmitButton className="btn-ghost" pendingText="Saving…">Record that they left</SubmitButton>
+        </form>
+      )}
       {canWrite && status === "draft" && quoteItems.length > 0 && snap && (
         <section className="card mb-4">
           <h2 className="mb-1 font-semibold">Customer acceptance</h2>
@@ -405,7 +493,7 @@ export default async function TicketPage({
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" name="declaration" required className="mt-1 size-4" />
               <span>
-                I declare that I am the lawful owner of these items, that they are not stolen or pledged, and that I accept the weights, purity and amount shown above.
+                {OWNERSHIP_DECLARATION} I accept the weights, purity and amount shown above.
                 If the items are melted, I understand that melting cannot be undone and that the final payout will be based on the weight and purity after melting, which may be lower than this estimate.
                 {brand.meltFee > 0 && <> If I refuse the final payout after melting, I will take back the melted gold and pay a melting charge of {inr(brand.meltFee)}.</>}
               </span>
@@ -414,7 +502,7 @@ export default async function TicketPage({
             <div className="grid gap-3 sm:grid-cols-2" id="sign-choice">
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-3">
                 <p className="font-semibold">Melt first</p>
-                <p className="mb-3 text-sm text-stone-700">The amount above is an estimate. Next you seal the bag, melt, and enter the weight and purity after melting. The customer is paid on that result and signs again.</p>
+                <p className="mb-3 text-sm text-stone-700">The amount above is an estimate. The bag is sealed now. Melting waits {policy.holdDays} days, which is a shop setting, not a law. The customer is paid on the melt result and signs again.</p>
                 <SubmitButton formAction={acceptEstimate} className="btn w-full" pendingText="Saving…">Accept as estimate and agree to melting</SubmitButton>
               </div>
               <div className="rounded-xl border border-stone-200 p-3">
@@ -502,14 +590,14 @@ export default async function TicketPage({
             {ticket.estimate_signature && (
               <figure>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={ticket.estimate_signature} alt="Customer signature on the estimate" className="max-w-xs rounded border border-stone-200" />
+                <img src={ticket.estimate_signature} alt="Customer signature on the estimate" className="h-auto max-w-full rounded border border-stone-200" />
                 <figcaption className="mt-1 text-xs text-stone-600">Estimate and melting agreed {ticket.estimate_at ? when(ticket.estimate_at) : ""}</figcaption>
               </figure>
             )}
             {ticket.signature && (
               <figure>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={ticket.signature} alt="Customer signature on the final payout" className="max-w-xs rounded border border-stone-200" />
+                <img src={ticket.signature} alt="Customer signature on the final payout" className="h-auto max-w-full rounded border border-stone-200" />
                 <figcaption className="mt-1 text-xs text-stone-600">{melted ? "Final payout" : "Quote"} accepted {ticket.signed_at ? when(ticket.signed_at) : ""}</figcaption>
               </figure>
             )}
@@ -583,6 +671,6 @@ export default async function TicketPage({
         </section>
       )}
       <Link href="/app" className="text-sm text-amber-800 underline">Back to tickets</Link>
-    </>
+    </div>
   );
 }

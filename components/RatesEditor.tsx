@@ -41,8 +41,9 @@ const toConfig = (d: Draft): RateConfig => ({
   })),
 });
 
-export function RatesEditor({ initial }: { initial: RateConfig }) {
+export function RatesEditor({ initial, stores = [], storeId = 0 }: { initial: RateConfig; stores?: { id: number; name: string }[]; storeId?: number }) {
   const [d, setD] = useState<Draft>(() => toDraft(initial));
+  const [store, setStore] = useState(storeId);
   const [serverError, action, pending] = useActionState(publishRates, null);
   const [bulk, setBulk] = useState("");
   /** Which bracket the per-gram preview below shows. */
@@ -76,8 +77,17 @@ export function RatesEditor({ initial }: { initial: RateConfig }) {
   };
 
   return (
-    <form action={action} className="space-y-4">
+    <form action={action} className="space-y-4 pb-28 sm:pb-0">
       <input type="hidden" name="config" value={JSON.stringify(full)} />
+      <input type="hidden" name="store_id" value={store || ""} />
+      {stores.length > 0 && (
+        <div className="card">
+          <label className="label" htmlFor="rate_store">Store these rates belong to</label>
+          <select className="input" id="rate_store" value={store} onChange={(e) => setStore(Number(e.target.value))}>
+            {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </div>
+      )}
 
       <section className="card grid gap-4 sm:grid-cols-3">
         <div>
@@ -221,11 +231,11 @@ export function RatesEditor({ initial }: { initial: RateConfig }) {
         </button>
       </section>
 
-      {(problem || serverError) && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{serverError ?? problem}</p>}
-      <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 -mx-3 border-t border-stone-200 bg-white/95 px-3 py-2 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0 md:bottom-0">
+      <div className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 -mx-3 border-t border-stone-200 bg-white/95 px-3 py-2 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
+        {(problem || serverError) && <p role="alert" className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{serverError ?? problem}</p>}
         <button className="btn" disabled={pending || !!problem}>{pending ? "Publishing" : "Publish rates"}</button>
+        <p className="mt-1 text-xs text-stone-500">Publishing updates the public board and open quotes for this store. Signed tickets keep the rates they were signed on.</p>
       </div>
-      <p className="text-xs text-stone-500">Publishing updates the public board and all open quotes at once. Signed tickets keep the rates they were signed on.</p>
     </form>
   );
 }

@@ -14,7 +14,7 @@ export const idRef = (r: RegisterRow, full: boolean) =>
     ? `${ID_TYPES[r.id_type]} ${full ? r.id_number : mask(r.id_number)}${r.aadhaar_last4 ? `, Aadhaar ending ${r.aadhaar_last4}` : ""}`
     : "No KYC on record";
 
-export const payState = (r: RegisterRow) => (r.paid >= r.total ? "PAID" : r.paid > 0 ? "PART PAID" : "SIGNED, NOT PAID");
+export const payState = (r: RegisterRow) => (r.paid >= (r.total ?? 0) ? "PAID" : r.paid > 0 ? "PART PAID" : "SIGNED, NOT PAID");
 
 const istStamp = (d: Date) =>
   new Date(d).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", dateStyle: "short", timeStyle: "short" }).replace(",", "");
@@ -32,10 +32,10 @@ export const toCsv = (head: string[], rows: (string | number)[][]) =>
 
 export function registerCsv(rows: RegisterRow[]): string {
   const head = ["Date and time (IST)", "Ticket", "Seller name", "Address", "Mobile", "ID", "Items", "Gross g", "Net g", "Pure gold g",
-    "Price paid Rs", "Payments", "Status", "Staff"];
+    "Price paid Rs", "Payments", "Status", "Why it stopped", "Staff"];
   const lines = rows.map((r) => [
-    istStamp(r.signed_at), r.number, r.legal_name ?? r.customer_name, r.address ?? "", r.phone, idRef(r, true), r.items,
-    r.gross.toFixed(3), r.net.toFixed(3), r.fine.toFixed(3), r.total, r.payments, payState(r), r.staff,
+    istStamp(r.signed_at), r.number, r.legal_name ?? r.customer_name, r.address ?? "", r.phone, idRef(r, true), r.items ?? "",
+    (r.gross ?? 0).toFixed(3), (r.net ?? 0).toFixed(3), (r.fine ?? 0).toFixed(3), r.total ?? 0, r.payments, r.status === "signed" ? payState(r) : r.status, r.left_reason ?? "", r.staff,
   ].map(cell).join(","));
   return "﻿" + [head.map(cell).join(","), ...lines].join("\r\n") + "\r\n";
 }

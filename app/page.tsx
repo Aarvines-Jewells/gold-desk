@@ -1,11 +1,13 @@
 import Link from "next/link";
+import { publicEnquiry } from "@/app/os";
 import { RateBoard } from "@/components/RateBoard";
 import { getBoard } from "@/lib/board";
 import { getBrand } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
+export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const sp = await searchParams;
   const [board, brand] = await Promise.all([getBoard(), getBrand()]);
   return (
     <main className="mx-auto max-w-5xl p-4">
@@ -15,6 +17,25 @@ export default async function Home() {
         <p className="mt-3 max-w-2xl text-lg">Sell your gold at a published price. Our payout for every purity is on this page, and it is the rate on your slip.</p>
       </header>
       {board ? <RateBoard initial={board} /> : <p className="card">Today&rsquo;s payout rates have not been published yet. Please check back shortly.</p>}
+      <section className="card mt-6">
+        <h2 className="mb-1 font-semibold">Ask us to call</h2>
+        <p className="mb-3 text-sm text-stone-600">We use this to call you about selling gold. Offers are sent only if you tick the box.</p>
+        {sp.saved && <p className="mb-2 text-sm text-green-800">Received. We will call you.</p>}
+        {sp.error && <p className="mb-2 text-sm text-red-800">{sp.error}</p>}
+        <form action={publicEnquiry} className="grid gap-3 sm:grid-cols-2">
+          <input type="hidden" name="utm_source" value={sp.utm_source ?? ""} />
+          <input type="hidden" name="utm_medium" value={sp.utm_medium ?? ""} />
+          <input type="hidden" name="utm_campaign" value={sp.utm_campaign ?? ""} />
+          <label className="text-sm">Name<input className="input" name="name" required /></label>
+          <label className="text-sm">Mobile<input className="input" name="phone" required inputMode="tel" /></label>
+          <label className="text-sm">PIN code<input className="input" name="pincode" inputMode="numeric" maxLength={6} /></label>
+          <label className="flex items-start gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" name="marketing_consent" className="mt-1 size-4" />
+            <span>You may also message me about rates and offers later. You can still ask for this call without ticking.</span>
+          </label>
+          <button className="btn sm:col-span-2">Request a call</button>
+        </form>
+      </section>
       <footer className="mt-8 text-sm text-stone-500"><Link className="underline" href="/login">Staff sign in</Link></footer>
     </main>
   );

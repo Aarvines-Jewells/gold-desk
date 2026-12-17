@@ -2,6 +2,7 @@ import type { Kyc, Ticket } from "@/lib/data";
 import { when } from "@/lib/format";
 import { ID_TYPES, kycMissing, mask } from "@/lib/rules";
 import { reuseKyc } from "@/app/compliance";
+import { Form97Form } from "./Form97Form";
 import { KycForm } from "./KycForm";
 import { SubmitButton } from "./SubmitButton";
 
@@ -49,6 +50,7 @@ export function KycCard({
           {kyc.aadhaar_last4 && <div><dt className="inline text-stone-500">Aadhaar ending: </dt><dd className="inline tabular-nums">{kyc.aadhaar_last4}</dd></div>}
           <div><dt className="inline text-stone-500">ID photo: </dt><dd className="inline">{photo(kyc.id_file, "view")}</dd></div>
           <div><dt className="inline text-stone-500">Customer photo: </dt><dd className="inline">{photo(kyc.photo_file, "view")}</dd></div>
+          <div><dt className="inline text-stone-500">Form 97: </dt><dd className="inline">{kyc.form97_file ? photo(kyc.form97_file, "view declaration") : "not on file"}</dd></div>
           <div className="sm:col-span-2">
             <dt className="inline text-stone-500">Original ID seen: </dt>
             <dd className="inline">{kyc.verified_by ? `${kyc.verified_by_name}, ${kyc.verified_at ? when(kyc.verified_at) : ""}` : <span className="text-red-700">not confirmed</span>}</dd>
@@ -84,6 +86,9 @@ export function KycCard({
         </>
       ) : editable && (complete ? <details><summary className="cursor-pointer py-2 text-sm font-medium text-amber-800">Change KYC details</summary><div className="mt-3">{form}</div></details> : form)}
       {!editable && !kyc && <p className="text-sm text-stone-500">No KYC was recorded on this ticket.</p>}
+      {canWrite && (ticket.status === "draft" || ticket.status === "melting") && (
+        <Form97Form ticketId={ticket.id} onFile={!!kyc?.form97_file} />
+      )}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import "server-only";
 import { getBrand, latestSnapshot } from "./data";
+import { defaultStoreId } from "./scope";
 import { when } from "./format";
 import { bandPayoutPerGram, configForSlab, slabLabel } from "./pricing";
 
@@ -17,7 +18,7 @@ export type Board = {
 
 /** What the public may see: computed payouts only, never the rules behind them. */
 export async function getBoard(): Promise<Board> {
-  const [snap, brand] = await Promise.all([latestSnapshot(), getBrand()]);
+  const [snap, brand] = await Promise.all([defaultStoreId().then((id) => latestSnapshot(id)), getBrand()]);
   if (!snap) return null;
   const bands = snap.config.bands.filter((b) => b.visible).sort((a, b) => b.fineness - a.fineness);
   const slabs = snap.config.slabs ?? [];

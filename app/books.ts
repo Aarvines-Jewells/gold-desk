@@ -36,6 +36,9 @@ async function addToLot(q: Query, lotId: number, ids: number[], userId: number):
     const t = free.get(id);
     if (!t) return "One of those tickets is not paid in full or is already in a lot. Reload the page and choose again.";
     if (!(t.fine > 0)) return `Ticket ${t.number} has no gold weight recorded.`;
+    const [lot] = await q<{ store_id: number | null }>("select store_id from lots where id = $1", [lotId]);
+    if (lot?.store_id && t.store_id && lot.store_id !== t.store_id) return "A lot can only hold gold from one store.";
+    if (!lot?.store_id && t.store_id) await q("update lots set store_id = $1 where id = $2", [t.store_id, lotId]);
     await q("insert into lot_tickets (ticket_id, lot_id, fine, payout, added_by) values ($1,$2,$3,$4,$5)", [t.id, lotId, t.fine.toFixed(3), t.total, userId]);
   }
   return null;
@@ -159,10 +162,10 @@ export async function issueBullionInvoice(form: FormData) {
     const n = await nextInvoiceNumber(q, brand);
     await q(
       `insert into invoices (number, type, lot_id, buyer_name, buyer_gstin, buyer_address, description, hsn, weight, gst_rate,
-                             taxable, cgst, sgst, igst, total, payable, seller, created_by)
-       values ($1,'bullion_sale',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,$15::text::jsonb,$16)`,
+                             taxable, cgst, sgst, igst, total, payable, seller, created_by, store_id)
+       values ($1,'bullion_sale',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,$15::text::jsonb,$16,$17)`,
       [n, lot.id, buyer, gstin, address, description, brand.hsnBullion, weight.toFixed(3), brand.gstRate, tax.taxable, tax.cgst, tax.sgst, tax.igst,
-       tax.total, sellerOf(brand), user.id],
+       tax.total, sellerOf(brand), user.id, lot.store_id],
     );
     // Saves typing the same figures again when the refiner's result is recorded.
     if (lot.status === "dispatched" && lot.sale_value === null)
@@ -195,16 +198,16 @@ export async function issueExchangeInvoice(form: FormData) {
     const { credit, payable } = exchangeBill(tax, owed);
     const n = await nextInvoiceNumber(q, brand);
     const [{ id: paymentId }] = await q<{ id: number }>(
-      `insert into payments (ticket_id, mode, amount, utr, name_matched, phone_key, id_key, paid_by)
-       values ($1,'exchange',$2,$3,true,$4,$5,$6) returning id`,
-      [ticket.id, credit, n, phoneKey(ticket.phone), kyc!.id_number, user.id],
+      `insert into payments (ticket_id, mode, amount, utr, name_matched, phone_key, id_key, paid_by, store_id)
+       values ($1,'exchange',$2,$3,true,$4,$5,$6,$7) returning id`,
+      [ticket.id, credit, n, phoneKey(ticket.phone), kyc!.id_number, user.id, ticket.store_id],
     );
     await q(
       `insert into invoices (number, type, ticket_id, buyer_name, buyer_address, description, hsn, weight, gst_rate,
-                             taxable, cgst, sgst, igst, total, old_gold_credit, payable, payment_id, seller, created_by)
-       values ($1,'exchange',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::text::jsonb,$18)`,
+                             taxable, cgst, sgst, igst, total, old_gold_credit, payable, payment_id, seller, created_by, store_id)
+       values ($1,'exchange',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::text::jsonb,$18,$19)`,
       [n, ticket.id, kyc!.legal_name, kyc!.address, description, brand.hsnJewellery, Number.isNaN(weight) ? null : weight.toFixed(3), brand.gstRate,
-       tax.taxable, tax.cgst, tax.sgst, tax.igst, tax.total, credit, payable, paymentId, sellerOf(brand), user.id],
+       tax.taxable, tax.cgst, tax.sgst, tax.igst, tax.total, credit, payable, paymentId, sellerOf(brand), user.id, ticket.store_id],
     );
     await logEvent(q, ticket.id, user.id, "Exchange invoice issued",
       `${n}: new piece ${money(tax.taxable)} + GST ${money(tax.gst)} = ${money(tax.total)}, old gold ${rupees(credit)} taken off, customer pays ${money(payable)}`);
