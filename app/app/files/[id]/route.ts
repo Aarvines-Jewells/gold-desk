@@ -20,6 +20,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       )
     : [];
   if (!file) return new Response("Not found", { status: 404 });
+  if (file.kind.startsWith("staff_")) {
+    if (!SENIOR.includes(user.role) && user.role !== "accountant") return new Response("Not found", { status: 404 });
+    await audit(user.id, "Staff document viewed", String(id));
+    return new Response(Buffer.from(file.b64, "base64"), {
+      headers: { "Content-Type": file.mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  }
   if (file.kind === "notice" || file.kind === "seizure_memo") {
     if (!SENIOR.includes(user.role)) return new Response("Not found", { status: 404 });
     await audit(user.id, file.kind === "notice" ? "Police notice viewed" : "Seizure memo viewed", String(id));

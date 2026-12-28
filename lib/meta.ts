@@ -1,4 +1,5 @@
 import { mapChannel, readClickIds } from "./channels.ts";
+import { logLeadMessage } from "./followup-data.ts";
 import { captureLead, logInbound } from "./lead-capture.ts";
 import type { Query } from "./query.ts";
 import { mobile } from "./rules.ts";
@@ -130,6 +131,10 @@ export async function handleMetaWebhook(q: Query, body: Record<string, unknown>)
         if (!("error" in saved)) {
           leads.push(saved.leadId);
           await logInbound(q, "whatsapp", { objectType, msg, value }, saved.leadId);
+          await logLeadMessage(q, {
+            leadId: saved.leadId, storeId: saved.storeId, direction: "inbound", channel: "whatsapp",
+            body: text, externalId: String(msg.id ?? ""),
+          });
         }
       }
     }
@@ -148,6 +153,10 @@ export async function handleMetaWebhook(q: Query, body: Record<string, unknown>)
       if (!("error" in saved)) {
         leads.push(saved.leadId);
         await logInbound(q, "instagram", event, saved.leadId);
+        await logLeadMessage(q, {
+          leadId: saved.leadId, storeId: saved.storeId, direction: "inbound", channel: "instagram",
+          body: String(message.text ?? ""), externalId: sender,
+        });
       }
     }
   }

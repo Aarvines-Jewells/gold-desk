@@ -1,3 +1,4 @@
+import { replyToLead } from "@/app/followups";
 import { followUp, saveLead } from "@/app/os";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -32,6 +33,15 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
     if (!c.lead_id) continue;
     callsOf.set(c.lead_id, [...(callsOf.get(c.lead_id) ?? []), c]);
   }
+  const messages = await query<{ id: number; lead_id: number; direction: string; channel: string; body: string; created_at: Date }>(
+    `select m.id, m.lead_id, m.direction, m.channel, m.body, m.created_at
+       from lead_messages m join leads l on l.id = m.lead_id
+      where ($1::int is null or l.store_id = $1)
+      order by m.id`,
+    [storeId],
+  );
+  const threadOf = new Map<number, typeof messages>();
+  for (const m of messages) threadOf.set(m.lead_id, [...(threadOf.get(m.lead_id) ?? []), m]);
   return (
     <>
       <h1 className="mb-1 text-xl font-bold">Enquiries</h1>
@@ -80,6 +90,23 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
                 {c.transcript && <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-xs text-stone-700">{c.transcript}</pre>}
               </div>
             ))}
+            <div className="mt-2 rounded-lg border border-stone-200 p-2">
+              <p className="mb-1 text-xs font-semibold text-stone-500">Conversation</p>
+              {(threadOf.get(l.id) ?? []).length === 0 && <p className="text-xs text-stone-500">No WhatsApp or Instagram messages yet.</p>}
+              <ul className="space-y-1">
+                {(threadOf.get(l.id) ?? []).map((m) => (
+                  <li key={m.id} className={m.direction === "outbound" ? "text-right" : ""}>
+                    <span className="text-xs text-stone-500">{m.direction} · {m.channel}</span>
+                    <p>{m.body}</p>
+                  </li>
+                ))}
+              </ul>
+              <form action={replyToLead} className="mt-2 flex flex-wrap gap-2">
+                <input type="hidden" name="lead_id" value={l.id} />
+                <input className="input flex-1" name="body" placeholder="Reply on WhatsApp" required />
+                <SubmitButton className="btn" pendingText="Sending…">Send reply</SubmitButton>
+              </form>
+            </div>
             <form action={followUp} className="mt-2 grid grid-cols-2 gap-2">
               <input type="hidden" name="lead_id" value={l.id} />
               <input className="input col-span-2" name="note" placeholder="What was said" required />

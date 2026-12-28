@@ -47,6 +47,13 @@ With `DATABASE_URL` empty, data is kept in a local file database under `.data/`.
 
 Set `DATABASE_URL` to a Postgres database (the schema is applied on start), plus `SESSION_SECRET` and `APP_URL`. The app refuses to start in production without `DATABASE_URL`.
 
+## Owner Command Center, HR, vendors and follow-ups
+
+- `/app/overview` is the Owner / Area Manager command center. `/app/desk` is unchanged.
+- Staff leave, payroll and the employee document vault live under `/app/staff/leave`, `/app/staff/payroll` and `/app/staff/documents`.
+- Vendor master, bills payable and the ITC CSV are at `/app/vendors`.
+- WhatsApp follow-ups are queued at `/app/followups`. Lead WhatsApp and Instagram threads sit on `/app/leads`.
+
 ## Marketing, WhatsApp and calling
 
 - `POST /api/leads/inbound` needs `Authorization: Bearer $LEAD_WEBHOOK_SECRET`. An empty secret is refused.

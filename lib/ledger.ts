@@ -44,6 +44,13 @@ export function accountSpec(key: string, storeName = ""): { key: string; code: s
   if (key.startsWith("payable:")) return { key, code: "2100", name: `Customer payouts payable${store}`, type: "liability" };
   if (key === "exchange") return { key, code: "2110", name: "Exchange clearing", type: "liability" };
   if (key === "gst") return { key, code: "2200", name: "GST output", type: "liability" };
+  if (key === "tds_payable") return { key, code: "2210", name: "TDS payable", type: "liability" };
+  if (key === "input_gst") return { key, code: "1400", name: "Input GST (ITC)", type: "asset" };
+  if (key === "salary_payable") return { key, code: "2300", name: "Salary payable", type: "liability" };
+  if (key === "statutory_payable") return { key, code: "2310", name: "PF-ESIC-TDS payable", type: "liability" };
+  if (key === "vendor_payable") return { key, code: "2400", name: "Vendor bills payable", type: "liability" };
+  if (key === "salary_expense") return { key, code: "5600", name: "Salary expense", type: "expense" };
+  if (key === "incentives_expense") return { key, code: "5610", name: "Incentives expense", type: "expense" };
   if (key === "capital") return { key, code: "3000", name: "Capital", type: "equity" };
   if (key === "sales") return { key, code: "4000", name: "Bullion sales", type: "income" };
   if (key === "exchange_sales") return { key, code: "4010", name: "Jewellery exchange sales", type: "income" };
