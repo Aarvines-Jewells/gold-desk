@@ -7,6 +7,7 @@ import { MARKETING_SCHEMA } from "./marketing-schema.ts";
 import { fetchMetaLead, handleMetaWebhook } from "./meta.ts";
 import { OS_SCHEMA } from "./os-schema.ts";
 import { OS_SCHEMA_V2 } from "./os-schema-v2.ts";
+import { OS_SCHEMA_V3 } from "./os-schema-v3.ts";
 import type { Query } from "./query.ts";
 import { SCHEMA } from "./schema.ts";
 import { lookupTrackingNumber } from "./tracking.ts";
@@ -40,7 +41,7 @@ async function withDb(fn: (q: Query, exec: (sql: string) => Promise<void>) => Pr
 }
 
 async function boot(exec: (sql: string) => Promise<void>) {
-  await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA);
+  await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA + OS_SCHEMA_V3);
 }
 
 test("marketing schema applies on a database that already has a signed ticket", async () => {
@@ -55,7 +56,9 @@ test("marketing schema applies on a database that already has a signed ticket", 
       [uid, sid],
     );
     await exec(MARKETING_SCHEMA);
-    await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA);
+    await exec(MARKETING_SCHEMA);
+    await exec(OS_SCHEMA_V3);
+    await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA + OS_SCHEMA_V3);
     const ticket = await q<{ status: string; customer_name: string }>("select status, customer_name from tickets where number = 'GD-00003'");
     assert.equal(ticket[0].status, "signed");
     assert.equal(ticket[0].customer_name, "Prod Seller");
@@ -153,6 +156,12 @@ test("channel attribution, tracking numbers, calls, Meta leads and AI booking", 
       entry: [{ changes: [{ field: "messages", value: { contacts: [{ wa_id: "919811100006", profile: { name: "WA" } }], messages: [{ from: "919811100006", text: { body: "Rate?" } }] } }] }],
     });
     assert.equal(wa.leads.length, 1);
+    const waMsg = await q<{ body: string; direction: string }>(
+      "select body, direction from lead_messages where lead_id = $1",
+      [wa.leads[0]],
+    );
+    assert.equal(waMsg[0]?.body, "Rate?");
+    assert.equal(waMsg[0]?.direction, "inbound");
     const igDm = await handleMetaWebhook(q, {
       object: "instagram",
       entry: [{ messaging: [{ sender: { id: "ig-user-1" }, message: { text: "Do you buy gold?" } }] }],
@@ -160,6 +169,8 @@ test("channel attribution, tracking numbers, calls, Meta leads and AI booking", 
     assert.equal(igDm.leads.length, 1);
     const igLead = await q<{ channel: string }>("select channel from leads where phone = 'ig:ig-user-1'");
     assert.equal(igLead[0].channel, "instagram");
+    const igMsg = await q<{ body: string }>("select body from lead_messages where lead_id = $1", [igDm.leads[0]]);
+    assert.equal(igMsg[0]?.body, "Do you buy gold?");
 
     const booked = await bookAgentAppointment(q, {
       name: "Caller", phone: "9811100007", pincode: "122001", store_code: "GGN",

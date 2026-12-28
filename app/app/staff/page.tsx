@@ -1,6 +1,7 @@
 import { saveTarget } from "@/app/hq";
 import { checkIn, checkOut, setDuty } from "@/app/os";
 import { incentivePayout, meltAccuracy } from "@/lib/ops-rules";
+import { StaffTabs } from "@/components/StaffTabs";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { requireUser } from "@/lib/auth";
@@ -44,6 +45,7 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
   return (
     <>
       <h1 className="mb-1 text-xl font-bold">Staff</h1>
+      <StaffTabs current="/app/staff" />
       <p className="mb-3 text-sm text-stone-600">{mine[0] ? `Checked in ${when(mine[0].check_in)}${mine[0].check_out ? `, out ${when(mine[0].check_out)}` : ""}` : "Not checked in today."}</p>
       <Notice saved={saved} error={error} />
       <div className="mb-4 flex gap-2">

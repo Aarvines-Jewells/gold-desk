@@ -17,6 +17,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   const tickets: NavLink = { href: "/app", label: "Tickets", icon: "tickets" };
   const add: NavLink = { href: "/app/tickets/new", label: "New ticket", icon: "new" };
+  const overview: NavLink = { href: "/app/overview", label: "Command", icon: "reports" };
   const desk: NavLink = { href: "/app/desk", label: "Today", icon: "desk" };
   const day: NavLink = { href: "/app/day", label: "Day", icon: "day" };
   const rates: NavLink = { href: "/app/rates", label: "Payout rates", icon: "rates" };
@@ -30,6 +31,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const board: NavLink = { href: "/", label: "Rate board", icon: "board" };
 
   const links: NavLink[] = [
+    ...(owner || user.role === "area_manager" ? [overview] : []),
     ...(owner || senior || user.role === "treasury" ? [desk] : []),
     tickets,
     ...(CAN_WRITE_TICKETS.includes(user.role) ? [add] : []),
@@ -39,8 +41,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     ...(senior || user.role === "treasury" ? [stock, dispatch, { href: "/app/register", label: "Register", icon: "register" } as NavLink] : []),
     ...(TREASURY_DESK.includes(user.role) ? [{ href: "/app/treasury", label: "Treasury", icon: "books" } as NavLink] : []),
     ...(senior || user.role === "treasury" ? [{ href: "/app/approvals", label: "Approvals", icon: "holds" } as NavLink] : []),
-    ...(books ? [ledger, { href: "/app/expenses", label: "Expenses", icon: "books" } as NavLink, invoices, reports] : []),
-    ...(senior ? [leads, { href: "/app/customers", label: "Customers", icon: "leads" } as NavLink, { href: "/app/referrals", label: "Referrals", icon: "leads" } as NavLink] : []),
+    ...(books ? [ledger, { href: "/app/expenses", label: "Expenses", icon: "books" } as NavLink, { href: "/app/vendors", label: "Vendors", icon: "books" } as NavLink, invoices, reports] : []),
+    ...(senior ? [leads, { href: "/app/followups", label: "Follow-ups", icon: "leads" } as NavLink, { href: "/app/customers", label: "Customers", icon: "leads" } as NavLink, { href: "/app/referrals", label: "Referrals", icon: "leads" } as NavLink] : []),
     { href: "/app/appointments", label: "Appointments", icon: "leads" },
     ...(owner ? [{ href: "/app/marketing", label: "Marketing", icon: "leads" } as NavLink] : []),
     staff,
@@ -54,7 +56,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     ...(owner ? [{ href: "/app/stores", label: "Stores", icon: "stores" } as NavLink, rates, { href: "/app/settings", label: "Settings", icon: "settings" } as NavLink, { href: "/app/audit", label: "Audit log", icon: "audit" } as NavLink] : []),
     board,
   ];
-  const tabs: NavLink[] = owner ? [desk, tickets, add, day]
+  const tabs: NavLink[] = owner ? [overview, tickets, add, day]
+    : user.role === "area_manager" ? [overview, tickets, add, day]
     : senior ? [desk, tickets, add, day]
     : user.role === "accountant" || user.role === "treasury" ? [tickets, ledger, invoices, day]
     : [tickets, add, day, board];
