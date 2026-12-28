@@ -1,3 +1,4 @@
+import { mapUserStores } from "@/app/hq";
 import { createUser, saveBrand, setUserActive } from "@/app/actions";
 import { addDevice, recordXrfCheck, setDeviceActive } from "@/app/compliance";
 import { purgeExpired, saveCompliance } from "@/app/police";
@@ -5,14 +6,14 @@ import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { ROLES, requireUser } from "@/lib/auth";
 import { getBrand, getCompliance, listDevices } from "@/lib/data";
-import { viewStoreId } from "@/lib/scope";
+import { listStores, viewStoreId } from "@/lib/scope";
 import { scaleUsable, todayIST, xrfUsable } from "@/lib/rules";
 import { query } from "@/lib/db";
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
   const me = await requireUser(["owner"]);
   const today = todayIST();
-  const [{ error, saved }, brand, policy, users, devices] = await Promise.all([
+  const [{ error, saved }, brand, policy, users, devices, stores] = await Promise.all([
     searchParams,
     getBrand(),
     getCompliance(),
@@ -20,6 +21,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       "select id, name, email, role, active from users order by id",
     ),
     listDevices(await viewStoreId(me)),
+    listStores(true),
   ]);
   return (
     <>
@@ -253,6 +255,15 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <div><label className="label" htmlFor="password">Password (10+ characters)</label><input className="input" id="password" name="password" type="password" minLength={10} autoComplete="new-password" required /></div>
           <div className="sm:col-span-4"><button className="btn">Add staff member</button></div>
         </form>
+        <h3 className="mb-2 mt-4 font-semibold">Area manager store access</h3>
+        {stores.length > 0 && users.filter((u) => u.role === "area_manager" || u.role === "treasury" || u.role === "compliance").map((u) => (
+          <form key={u.id} action={mapUserStores} className="mb-3 rounded-lg border border-stone-200 p-3 text-sm">
+            <input type="hidden" name="user_id" value={u.id} />
+            <p className="mb-2 font-medium">{u.name} · {u.role}</p>
+            <div className="grid gap-1">{stores.map((s) => <label key={s.id} className="flex gap-2"><input type="checkbox" name="store_id" value={s.id} />{s.name}</label>)}</div>
+            <button className="btn-ghost mt-2">Save stores</button>
+          </form>
+        ))}
       </section>
     </>
   );

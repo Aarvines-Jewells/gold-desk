@@ -81,11 +81,20 @@ export function holdActive(today: string, until: string | null, overridden: bool
 /** Shown at the counter. It names neither the flag nor the reason. */
 export const MELT_WAIT_MESSAGE = "Melt not available today, manager review.";
 
-const FUZZY_REASONS = new Set<MatchReason>(["id", "pan", "account", "upi", "aadhaar-name", "name-dob", "address", "photo"]);
+const FUZZY_REASONS = new Set<MatchReason>(["id", "pan", "account", "upi", "aadhaar-name", "address", "photo"]);
 
 /** A match that is not just the same phone number. Repeat visits on one phone are covered by the velocity rules. */
 export function hasFuzzyMatch(reasons: readonly string[]): boolean {
   return reasons.some((r) => FUZZY_REASONS.has(r as MatchReason));
+}
+
+/** Name and date of birth together are a hint only. Another signal is required before the visit is treated as the same person. */
+export function isSoftHint(reasons: readonly string[]): boolean {
+  return reasons.length > 0 && reasons.every((r) => r === "name-dob");
+}
+
+export function strongMatch(reasons: readonly string[]): boolean {
+  return reasons.some((r) => r !== "name-dob");
 }
 
 /** Whether this ticket is one the holding period applies to, before the holdAll switch. */

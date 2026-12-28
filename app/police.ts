@@ -93,8 +93,12 @@ export async function saveCctv(form: FormData) {
   if (ticket.status === "void" || ticket.status === "declined") fail("/app", "That ticket cannot be changed.");
   const camera = text(form, "cctv_camera", 40);
   if (camera.length < 2) fail(`/app/tickets/${id}`, "Name the camera or the counter.");
-  if (ticket.status === "signed") fail(`/app/tickets/${id}`, "The CCTV reference was fixed when the customer signed.");
-  await query("update tickets set cctv_camera = $1, cctv_at = coalesce(cctv_at, now()) where id = $2", [camera, id]);
+  await query(
+    `update tickets set cctv_camera = $1, cctv_at = coalesce(cctv_at, now()),
+            cctv_nvr = coalesce(nullif($3,''), cctv_nvr), cctv_clip = coalesce(nullif($4,''), cctv_clip)
+      where id = $2`,
+    [camera, id, String(form.get("cctv_nvr") ?? "").trim().slice(0, 40), String(form.get("cctv_clip") ?? "").trim().slice(0, 80)],
+  );
   await logEvent(query, id, user.id, "CCTV reference saved", camera);
   redirect(`/app/tickets/${id}`);
 }

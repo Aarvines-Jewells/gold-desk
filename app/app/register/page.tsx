@@ -29,6 +29,11 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
         <label className="text-xs">Given to<input className="input" name="recipient" required minLength={2} maxLength={120} placeholder="Station or auditor" /></label>
         <button className="btn sm:col-span-2">Download the register</button>
       </form>
+      <p className="mb-4 text-sm">
+        <a className="underline" href={`/app/register/beat?from=${from}&to=${to}`}>Beat register CSV</a>
+        {" · "}
+        <a className="underline" href={`/app/register/beat?from=${from}&to=${to}&format=pdf`}>Beat register PDF</a>
+      </p>
       <p className="mb-3 text-sm">
         {rows.length} purchase{rows.length === 1 ? "" : "s"} · {sum((r) => r.fine ?? 0).toFixed(3)} g pure gold · {inr(sum((r) => r.total ?? 0))} payable · {inr(sum((r) => r.paid))} paid
       </p>

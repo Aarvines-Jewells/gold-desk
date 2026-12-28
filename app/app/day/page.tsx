@@ -78,6 +78,9 @@ export default async function DayPage({ searchParams }: { searchParams: Promise<
           ))}
         </ul>
       )}
+      {open?.status === "open" && (
+        <p className="mb-3 text-sm"><a className="underline" href="/app/handover">Shift handover and vault dual custody</a> must be signed by two people before the owner closes the day.</p>
+      )}
       {open?.status === "open" && user.role === "owner" && (
         <form action={closeDay} className="card space-y-3">
           <h2 className="font-semibold">Owner sign-off</h2>

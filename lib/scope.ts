@@ -2,6 +2,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import type { User } from "./auth";
 import { query } from "./db";
+import { MULTI_STORE } from "./rbac";
 
 export type StoreRow = {
   id: number; code: string; name: string; legal_name: string; gstin: string | null;
@@ -28,16 +29,35 @@ export async function defaultStoreId(): Promise<number> {
   return any.id;
 }
 
-/** null means the owner is looking at every store. Everyone else is held to their own store. */
+export async function mappedStoreIds(user: User): Promise<number[]> {
+  const rows = await query<{ store_id: number }>("select store_id from user_stores where user_id = $1", [user.id]);
+  const ids = rows.map((r) => r.store_id);
+  if (user.store_id && !ids.includes(user.store_id)) ids.push(user.store_id);
+  return ids;
+}
+
+export async function storesForUser(user: User, all = false): Promise<StoreRow[]> {
+  const stores = await listStores(all || user.role === "owner");
+  if (user.role === "owner") return stores;
+  const ids = await mappedStoreIds(user);
+  if (MULTI_STORE.includes(user.role) && ids.length === 0) return stores.filter((s) => !s.is_test);
+  return stores.filter((s) => ids.includes(s.id));
+}
+
+/** null means the viewer is looking at every store they are allowed to see. */
 export async function viewStoreId(user: User): Promise<number | null> {
-  if (user.role !== "owner") {
-    const [u] = await query<{ store_id: number | null }>("select store_id from users where id = $1", [user.id]);
-    return u?.store_id ?? await defaultStoreId();
+  const allowed = await storesForUser(user, user.role === "owner");
+  const allowedIds = new Set(allowed.map((s) => s.id));
+  if (!MULTI_STORE.includes(user.role) && user.role !== "owner") {
+    const home = user.store_id ?? [...allowedIds][0] ?? await defaultStoreId();
+    return home;
   }
   const raw = (await cookies()).get("gd_store")?.value;
-  if (!raw || raw === "all") return null;
+  if (!raw || raw === "all") return user.role === "owner" || allowed.length !== 1 ? null : allowed[0].id;
   const id = Number(raw);
-  if (!Number.isInteger(id)) return null;
+  if (!Number.isInteger(id) || (user.role !== "owner" && !allowedIds.has(id))) {
+    return allowed[0]?.id ?? await defaultStoreId();
+  }
   const [row] = await query("select 1 from stores where id = $1", [id]);
   return row ? id : null;
 }
@@ -46,6 +66,15 @@ export async function viewStoreId(user: User): Promise<number | null> {
 export async function writeStoreId(user: User): Promise<number> {
   const view = await viewStoreId(user);
   if (view) return view;
-  const [u] = await query<{ store_id: number | null }>("select store_id from users where id = $1", [user.id]);
-  return u?.store_id ?? await defaultStoreId();
+  if (user.store_id) return user.store_id;
+  const ids = await mappedStoreIds(user);
+  return ids[0] ?? await defaultStoreId();
+}
+
+export async function canSeeStore(user: User, storeId: number | null): Promise<boolean> {
+  if (!storeId) return user.role === "owner";
+  if (user.role === "owner") return true;
+  const ids = await mappedStoreIds(user);
+  if (ids.includes(storeId)) return true;
+  return user.store_id === storeId;
 }

@@ -1,11 +1,24 @@
+import { ackSop } from "@/app/hq";
+import { SubmitButton } from "@/components/SubmitButton";
 import { requireUser } from "@/lib/auth";
+import { query } from "@/lib/db";
 
-export default async function SopPage() {
+export default async function SopPage({ searchParams }: { searchParams: Promise<{ saved?: string }> }) {
   const user = await requireUser();
-  const senior = user.role === "owner" || user.role === "manager";
+  const { saved } = await searchParams;
+  const senior = user.role === "owner" || user.role === "manager" || user.role === "area_manager" || user.role === "compliance";
+  const [sop] = await query<{ id: number; version: string; title: string }>("select id, version, title from sop_versions order by id desc limit 1");
+  const [ack] = sop ? await query("select 1 from sop_acks where user_id = $1 and sop_id = $2", [user.id, sop.id]) : [];
   return (
     <>
       <h1 className="mb-3 text-xl font-bold">What to do</h1>
+      {saved && <p className="mb-3 text-sm text-green-800">SOP acknowledgement saved.</p>}
+      {sop && (
+        <form action={ackSop} className="card mb-4 text-sm">
+          <p>Current SOP {sop.version}: {sop.title}. {ack ? "You have acknowledged this version." : "Please acknowledge that you have read it."}</p>
+          {!ack && <SubmitButton className="btn mt-2" pendingText="Saving…">I have read this SOP</SubmitButton>}
+        </form>
+      )}
       <section className="card mb-4 text-sm">
         <h2 className="mb-2 font-semibold">At the counter</h2>
         <ul className="list-disc space-y-1 pl-5">

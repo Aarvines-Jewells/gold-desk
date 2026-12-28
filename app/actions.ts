@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startSession } from "@/lib/auth";
+import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startPending2fa, startSession, storeAccessProblem } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
 import { getStore, writeStoreId } from "@/lib/scope";
 import { DEFAULT_BRAND, draftSnapshot, getBrand, getCompliance, holdActive as rateHoldActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
@@ -29,8 +29,8 @@ export async function login(form: FormData) {
   const now = Date.now();
   const a = attempts.get(email);
   if (a && a.n >= 5 && a.until > now) fail("/login", "Too many attempts. Try again in 15 minutes.");
-  const [user] = await query<{ id: number; password_hash: string }>(
-    "select id, password_hash from users where email = $1 and active",
+  const [user] = await query<{ id: number; password_hash: string; totp_enabled: boolean; store_id: number | null }>(
+    "select id, password_hash, totp_enabled, store_id from users where email = $1 and active",
     [email],
   );
   // Always run a hash comparison so response time does not reveal whether the email exists.
@@ -41,6 +41,13 @@ export async function login(form: FormData) {
     fail("/login", "Wrong email or password.");
   }
   attempts.delete(email);
+  const lat = Number(form.get("lat")), lng = Number(form.get("lng"));
+  const blocked = await storeAccessProblem(user.store_id, Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null);
+  if (blocked) fail("/login", blocked);
+  if (user.totp_enabled) {
+    await startPending2fa(user.id);
+    redirect("/login/2fa");
+  }
   await startSession(user.id);
   redirect("/app");
 }
@@ -154,7 +161,7 @@ export async function createUser(form: FormData) {
     .object({
       name: z.string().trim().min(2).max(60),
       email: z.string().trim().toLowerCase().email().max(120),
-      role: z.enum(ROLES as [string, ...string[]]),
+      role: z.enum(ROLES as unknown as [string, ...string[]]),
       password: z.string().min(10).max(100),
     })
     .safeParse(Object.fromEntries(form));
@@ -163,9 +170,11 @@ export async function createUser(form: FormData) {
   const [exists] = await query("select 1 from users where email = $1", [email]);
   if (exists) fail("/app/settings", "That email already has an account.");
   const storeId = await writeStoreId(owner);
-  await query("insert into users (email, name, role, password_hash, store_id) values ($1,$2,$3,$4,$5)", [
-    email, name, role, await bcrypt.hash(password, 12), storeId,
-  ]);
+  const [{ id }] = await query<{ id: number }>(
+    "insert into users (email, name, role, password_hash, store_id) values ($1,$2,$3,$4,$5) returning id",
+    [email, name, role, await bcrypt.hash(password, 12), storeId],
+  );
+  await query("insert into user_stores (user_id, store_id) values ($1,$2) on conflict do nothing", [id, storeId]);
   await audit(owner.id, "Staff member added", `${name} (${email}) as ${role}`);
   revalidatePath("/app/settings");
   redirect("/app/settings?saved=1");
@@ -559,6 +568,18 @@ export async function signTicket(form: FormData) {
     ]);
     await q("update leads set status = 'won' where ticket_id = $1 and status <> 'lost'", [ticket.id]);
   });
+  const origin = process.env.APP_URL?.replace(/\/$/, "") || "";
+  const [signed] = await query<{ verify_code: string; phone: string; number: string; referral_code: string | null }>(
+    "select verify_code, phone, number, referral_code from tickets where id = $1", [ticket.id],
+  );
+  if (signed?.verify_code) {
+    const { sendSlipWhatsApp } = await import("@/lib/digest");
+    await sendSlipWhatsApp(signed.phone, `${origin}/v/${signed.verify_code}`, signed.number ?? ticket.number ?? String(ticket.id));
+  }
+  if (signed?.referral_code) {
+    const { accrueReferral } = await import("@/app/hq");
+    await accrueReferral(ticket.id, signed.referral_code, total);
+  }
   revalidatePath(path);
   redirect(path);
 }

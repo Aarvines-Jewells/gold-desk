@@ -30,11 +30,14 @@ export function entryProblem(lines: { debit: number; credit: number }[]): string
 /** Stable chart-of-accounts identity for a system key. */
 export function accountSpec(key: string, storeName = ""): { key: string; code: string; name: string; type: AccountType } {
   const store = storeName ? ` — ${storeName}` : "";
+  if (key === "cash:hq") return { key, code: "1000", name: "HQ treasury cash", type: "asset" };
   if (key.startsWith("cash:")) return { key, code: "1000", name: `Cash in hand${store}`, type: "asset" };
+  if (key.startsWith("cash_transit:")) return { key, code: "1010", name: `Cash in transit${store}`, type: "asset" };
   if (key.startsWith("bank:")) return { key, code: "1100", name: `Bank${store}`, type: "asset" };
   if (key.startsWith("gold_unmelted:")) return { key, code: "1200", name: `Gold in hand, not melted${store}`, type: "asset" };
   if (key.startsWith("gold_melted:")) return { key, code: "1210", name: `Gold in hand, melted${store}`, type: "asset" };
   if (key.startsWith("gold_transit:")) return { key, code: "1220", name: `Gold with the runner or refiner${store}`, type: "asset" };
+  if (key.startsWith("gold_ib_transit:")) return { key, code: "1230", name: `Gold in inter-branch transit${store}`, type: "asset" };
   if (key.startsWith("receivable:")) return { key, code: "1300", name: `Refiner and dealer receivables${store}`, type: "asset" };
   if (key === "tds") return { key, code: "1310", name: "TDS receivable", type: "asset" };
   if (key === "tcs") return { key, code: "1320", name: "TCS (confirm with CA)", type: "asset" };
@@ -67,6 +70,9 @@ const line = (key: string, storeName: string, debit: number, credit: number): Li
 const storeKey = (prefix: string, storeId: number) => `${prefix}:${storeId}`;
 
 export const cashKey = (storeId: number) => storeKey("cash", storeId);
+export const hqCashKey = () => "cash:hq";
+export const cashTransitKey = (storeId: number) => storeKey("cash_transit", storeId);
+export const goldIbTransitKey = (storeId: number) => storeKey("gold_ib_transit", storeId);
 export const payableKey = (storeId: number) => storeKey("payable", storeId);
 export const goldKey = (storeId: number, stage: "melted" | "unmelted" | "transit") =>
   storeKey(stage === "transit" ? "gold_transit" : stage === "melted" ? "gold_melted" : "gold_unmelted", storeId);
@@ -184,6 +190,28 @@ export function seizureReturnLines(
   treatment: "loss" | "receivable",
 ): Line[] {
   return seizureLines(storeId, storeName, cost, stage, treatment).map((l) => ({ ...l, debit: l.credit, credit: l.debit }));
+}
+
+/** HQ sends cash to a branch drawer. */
+export function topupLines(storeId: number, storeName: string, amount: number): Line[] {
+  return [line(cashKey(storeId), storeName, amount, 0), line(hqCashKey(), "", 0, amount)];
+}
+
+/** Cash leaves the sending store and sits in transit until the destination counts it. */
+export function cashDispatchLines(fromId: number, fromName: string, amount: number): Line[] {
+  return [line(cashTransitKey(fromId), fromName, amount, 0), line(cashKey(fromId), fromName, 0, amount)];
+}
+
+export function cashReceiptLines(fromId: number, fromName: string, toId: number, toName: string, amount: number): Line[] {
+  return [line(cashKey(toId), toName, amount, 0), line(cashTransitKey(fromId), fromName, 0, amount)];
+}
+
+export function goldDispatchLines(fromId: number, fromName: string, cost: number, stage: "melted" | "unmelted"): Line[] {
+  return [line(goldIbTransitKey(fromId), fromName, cost, 0), line(goldKey(fromId, stage), fromName, 0, cost)];
+}
+
+export function goldReceiptLines(fromId: number, fromName: string, toId: number, toName: string, cost: number, stage: "melted" | "unmelted"): Line[] {
+  return [line(goldKey(toId, stage), toName, cost, 0), line(goldIbTransitKey(fromId), fromName, 0, cost)];
 }
 
 /** counted − expected. Extra cash is a credit to cash over; a shortfall is an expense. */
