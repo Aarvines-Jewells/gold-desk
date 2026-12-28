@@ -47,6 +47,12 @@ With `DATABASE_URL` empty, data is kept in a local file database under `.data/`.
 
 Set `DATABASE_URL` to a Postgres database (the schema is applied on start), plus `SESSION_SECRET` and `APP_URL`. The app refuses to start in production without `DATABASE_URL`.
 
+## Marketing, WhatsApp and calling
+
+- `POST /api/leads/inbound` needs `Authorization: Bearer $LEAD_WEBHOOK_SECRET`. An empty secret is refused.
+- Tracking numbers, call logs, Meta Lead Ads / WhatsApp / Instagram, and the AI booking endpoint are documented by the env vars in `.env.example`.
+- `GET /api/rates` still feeds the public board and also returns branch name, address, hours, phone, 24K/22K/18K payouts and slab summary for the calling agent.
+
 ## Checks
 
 ```bash

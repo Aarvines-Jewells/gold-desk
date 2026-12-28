@@ -1,5 +1,6 @@
 import "server-only";
 import type { Query } from "./db";
+import { sendWhatsAppCloud, whatsappCloudConfigured } from "./whatsapp-cloud";
 
 type Outbound = { channel: "email" | "whatsapp"; to: string; subject?: string; body: string };
 
@@ -11,6 +12,19 @@ export async function sendOutbound(q: Query, msg: Outbound) {
   const url = msg.channel === "email" ? process.env.OUTBOUND_EMAIL_URL : process.env.OUTBOUND_WHATSAPP_URL;
   const token = msg.channel === "email" ? process.env.OUTBOUND_EMAIL_TOKEN : process.env.OUTBOUND_WHATSAPP_TOKEN;
   const detail = `${msg.to}: ${(msg.subject ? msg.subject + " — " : "") + msg.body}`.slice(0, 400);
+  if (msg.channel === "whatsapp" && whatsappCloudConfigured()) {
+    try {
+      const sent = await sendWhatsAppCloud(msg.to, msg.body);
+      await q("insert into outbound_log (channel, status, detail) values ($1, $2, $3)", [
+        msg.channel, sent.ok ? "sent" : "failed", `${sent.detail} ${detail}`.slice(0, 400),
+      ]);
+    } catch (err) {
+      await q("insert into outbound_log (channel, status, detail) values ($1, 'failed', $2)", [
+        msg.channel, `${err instanceof Error ? err.message : "request failed"} ${detail}`.slice(0, 400),
+      ]);
+    }
+    return;
+  }
   if (!url) {
     await q("insert into outbound_log (channel, status, detail) values ($1, 'skipped', $2)", [msg.channel, detail]);
     return;

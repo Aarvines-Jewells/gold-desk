@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { SCHEMA } from "./schema.ts";
 import { OS_SCHEMA } from "./os-schema.ts";
 import { OS_SCHEMA_V2 } from "./os-schema-v2.ts";
+import { MARKETING_SCHEMA } from "./marketing-schema.ts";
 
 const url = process.env.DATABASE_URL_TEST || process.env.GOLD_DESK_TEST_DATABASE_URL || "";
 
@@ -12,7 +13,7 @@ async function withDb(fn: (q: (sql: string, params?: unknown[]) => Promise<Recor
     const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
     try {
       await sql.unsafe("drop schema public cascade; create schema public;");
-      await sql.unsafe(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2);
+      await sql.unsafe(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA);
       await fn(async (text, params = []) => (await sql.unsafe(text, params as never[])) as unknown as Record<string, unknown>[]);
     } finally {
       await sql.end({ timeout: 2 });
@@ -21,7 +22,7 @@ async function withDb(fn: (q: (sql: string, params?: unknown[]) => Promise<Recor
   }
   const { PGlite } = await import("@electric-sql/pglite");
   const db = new PGlite();
-  await db.exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2);
+  await db.exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA);
   await fn(async (text, params = []) => (await db.query(text, params)).rows as Record<string, unknown>[]);
   await db.close();
 }
@@ -115,7 +116,7 @@ test("v2 startup backfill succeeds on a database that already has signed, declin
     );
 
     await exec(OS_SCHEMA_V2);
-    await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2);
+    await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2 + MARKETING_SCHEMA);
 
     const keys = await q("select number, phone_key from tickets order by number") as { number: string; phone_key: string }[];
     assert.deepEqual(keys.map((r) => r.phone_key), ["9876543210", "9876543211", "9876543212"]);
