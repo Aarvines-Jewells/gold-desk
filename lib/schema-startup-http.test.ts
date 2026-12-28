@@ -5,8 +5,7 @@ import { existsSync } from "node:fs";
 import { SCHEMA } from "./schema.ts";
 import { OS_SCHEMA } from "./os-schema.ts";
 
-const url = process.env.DATABASE_URL_TEST || process.env.GOLD_DESK_TEST_DATABASE_URL
-  || "postgres://golddesk:golddesk@127.0.0.1:5432/golddesk_http";
+const url = "postgres://golddesk:golddesk@127.0.0.1:5432/golddesk_http";
 
 async function waitFor(child: ChildProcess, port: number) {
   const start = Date.now();

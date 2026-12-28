@@ -1,4 +1,6 @@
 import { mapUserStores } from "@/app/hq";
+import { saveTrackingNumber } from "@/app/os";
+import { channelLabel, EXPLICIT_CHANNELS } from "@/lib/channels";
 import { createUser, saveBrand, setUserActive } from "@/app/actions";
 import { addDevice, recordXrfCheck, setDeviceActive } from "@/app/compliance";
 import { purgeExpired, saveCompliance } from "@/app/police";
@@ -27,6 +29,21 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <>
       <h1 className="mb-4 text-xl font-bold">Settings</h1>
       <Notice error={error} saved={saved} />
+      <section className="card mb-4">
+        <h2 className="mb-1 font-semibold">Call tracking numbers</h2>
+        <p className="mb-3 text-xs text-stone-500">Each virtual number belongs to one branch and one marketing source. The same list is on Marketing.</p>
+        <form action={saveTrackingNumber} className="grid gap-2 sm:grid-cols-2">
+          <label className="text-xs">Virtual number<input className="input" name="phone" required inputMode="tel" /></label>
+          <label className="text-xs">Branch
+            <select className="input" name="store_id">{stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+          </label>
+          <label className="text-xs">Channel
+            <select className="input" name="channel">{EXPLICIT_CHANNELS.map((c) => <option key={c} value={c}>{channelLabel(c)}</option>)}</select>
+          </label>
+          <label className="text-xs">Campaign label<input className="input" name="campaign_label" /></label>
+          <div className="sm:col-span-2"><SubmitButton className="btn" pendingText="Saving…">Save tracking number</SubmitButton></div>
+        </form>
+      </section>
       <section className="card mb-4">
         <h2 className="mb-1 font-semibold">Stolen-gold checks</h2>
         <p className="mb-3 text-xs text-stone-500">Ordinary purchases are melted the same day. A flagged ticket waits before melting and before a refiner lot. That wait is a shop setting, not a law. Retention years are for your CA to confirm. Aadhaar is never stored beyond the last 4 digits.</p>

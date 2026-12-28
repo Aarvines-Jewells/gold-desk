@@ -26,6 +26,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
           <input type="hidden" name="utm_source" value={sp.utm_source ?? ""} />
           <input type="hidden" name="utm_medium" value={sp.utm_medium ?? ""} />
           <input type="hidden" name="utm_campaign" value={sp.utm_campaign ?? ""} />
+          <input type="hidden" name="utm_term" value={sp.utm_term ?? ""} />
+          <input type="hidden" name="utm_content" value={sp.utm_content ?? ""} />
+          <input type="hidden" name="gclid" value={sp.gclid ?? ""} />
+          <input type="hidden" name="fbclid" value={sp.fbclid ?? ""} />
+          <input type="hidden" name="wbraid" value={sp.wbraid ?? ""} />
+          <input type="hidden" name="gbraid" value={sp.gbraid ?? ""} />
           <label className="text-sm">Name<input className="input" name="name" required /></label>
           <label className="text-sm">Mobile<input className="input" name="phone" required inputMode="tel" /></label>
           <label className="text-sm">PIN code<input className="input" name="pincode" inputMode="numeric" maxLength={6} /></label>

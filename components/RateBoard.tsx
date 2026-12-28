@@ -20,7 +20,7 @@ export function RateBoard({ initial }: { initial: NonNullable<Board> }) {
     const t = setInterval(async () => {
       try {
         const next = await (await fetch("/api/rates", { cache: "no-store" })).json();
-        if (next) setBoard(next);
+        if (next && Array.isArray(next.rows)) setBoard(next);
       } catch {
         /* keep showing the last known rates */
       }
