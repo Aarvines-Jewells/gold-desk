@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --test lib/*.test.ts",
-    "test:db": "DATABASE_URL_TEST=postgres://golddesk:golddesk@127.0.0.1:5432/golddesk_test node --test lib/os-v2.integration.test.ts",
+    "test:db": "DATABASE_URL_TEST=postgres://golddesk:golddesk@127.0.0.1:5432/golddesk_test node --test --test-concurrency=1 lib/os-v2.integration.test.ts lib/marketing.integration.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

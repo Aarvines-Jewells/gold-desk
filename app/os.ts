@@ -11,6 +11,7 @@ import { pushLead } from "@/lib/notify";
 import { parseBankCsv } from "@/lib/bankcsv";
 import { cashBalance, postDayClose, postDayOpen, postJournal, syncBooks } from "@/lib/postings";
 import { capitalFloatLines } from "@/lib/ledger";
+import { channelFromVisit, mapChannel, readClickIds } from "@/lib/channels";
 import { mobile, todayIST } from "@/lib/rules";
 import { getStore, listStores, viewStoreId, writeStoreId, defaultStoreId, type StoreRow } from "@/lib/scope";
 import { audit, fail } from "@/lib/server";
@@ -391,12 +392,14 @@ export async function saveLead(form: FormData) {
   const { user, store } = await oneStore("/app/leads");
   const name = text(form, "name", 80);
   const phone = mobile(text(form, "phone", 20));
-  const channel = text(form, "channel", 12);
+  const channelRaw = text(form, "channel", 20);
   if (!phone || name.length < 2) {
     fail("/app/leads", "Enter a name and a 10-digit mobile number.");
     throw new Error("unreachable");
   }
-  if (!["walkin", "call", "whatsapp", "doorstep", "web"].includes(channel)) fail("/app/leads", "Choose how the enquiry came in.");
+  const allowed = ["walkin", "walk_in", "call", "direct_call", "whatsapp", "doorstep", "web", "website", "gmb", "google_ads", "meta_ads", "instagram", "referral"];
+  if (!allowed.includes(channelRaw)) fail("/app/leads", "Choose how the enquiry came in.");
+  const channel = mapChannel(channelRaw, "walk_in");
   const consent = form.get("marketing_consent") === "on";
   await query(
     `insert into leads (store_id, name, phone, channel, source, utm_source, utm_medium, utm_campaign, area, pincode, next_follow_up, notes, marketing_consent, created_by)
@@ -480,15 +483,73 @@ export async function publicEnquiry(form: FormData) {
   if (!name || !phone) redirect("/?error=" + encodeURIComponent("Enter your name and a 10-digit mobile number."));
   const storeId = await defaultStoreId();
   const consent = form.get("marketing_consent") === "on";
+  const click = readClickIds(form);
+  const channel = channelFromVisit(click, click.utm_source);
   await query(
-    `insert into leads (store_id, name, phone, channel, source, utm_source, utm_medium, utm_campaign, pincode, notes, marketing_consent)
-     values ($1,$2,$3,'web',$4,$5,$6,$7,$8,$9,$10)`,
-    [storeId, name, phone, text(form, "utm_source", 40) || "rate-board", text(form, "utm_source", 80), text(form, "utm_medium", 80),
-     text(form, "utm_campaign", 80), text(form, "pincode", 6), "Asked for a call from the rate board", consent],
+    `insert into leads (store_id, name, phone, channel, source, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
+        gclid, fbclid, wbraid, gbraid, pincode, notes, marketing_consent)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+    [storeId, name, phone, channel, click.utm_source || "rate-board", click.utm_source, click.utm_medium,
+     click.utm_campaign, click.utm_term, click.utm_content, click.gclid, click.fbclid, click.wbraid, click.gbraid,
+     text(form, "pincode", 6), "Asked for a call from the rate board", consent],
   );
   if (consent) {
     const store = await getStore(storeId);
     await pushLead({ name, phone, source: "rate-board", store: store?.name ?? "" });
   }
   redirect("/?saved=1");
+}
+
+export async function saveTrackingNumber(form: FormData) {
+  const user = await requireUser(["owner"]);
+  const { store } = await oneStore("/app/marketing");
+  const phone = text(form, "phone", 20);
+  const key = phone.replace(/\D/g, "").slice(-10);
+  const channel = mapChannel(text(form, "channel", 20), "direct_call");
+  if (key.length < 8) fail("/app/marketing", "Enter the tracking number as dialled, with at least 8 digits.");
+  await query(
+    `insert into tracking_numbers (phone, phone_key, store_id, channel, campaign_label, active, created_by)
+     values ($1,$2,$3,$4,$5,true,$6)
+     on conflict (phone_key) do update set phone = excluded.phone, store_id = excluded.store_id,
+       channel = excluded.channel, campaign_label = excluded.campaign_label, active = true`,
+    [phone, key, store.id, channel, text(form, "campaign_label", 80), user.id],
+  );
+  await audit(user.id, "Tracking number saved", `${phone} → ${channel} ${store.name}`);
+  revalidatePath("/app/marketing");
+  redirect("/app/marketing?saved=1");
+}
+
+export async function setTrackingActive(form: FormData) {
+  const user = await requireUser(["owner"]);
+  const id = Number(form.get("id"));
+  const active = form.get("active") === "1";
+  await query("update tracking_numbers set active = $1 where id = $2", [active, id]);
+  await audit(user.id, active ? "Tracking number switched on" : "Tracking number switched off", String(id));
+  revalidatePath("/app/marketing");
+  redirect("/app/marketing?saved=1");
+}
+
+export async function saveStoreHours(form: FormData) {
+  const user = await requireUser(["owner"]);
+  const { store } = await oneStore("/app/marketing");
+  await query("update stores set hours = $1 where id = $2", [text(form, "hours", 120), store.id]);
+  await audit(user.id, "Store hours saved", store.name);
+  revalidatePath("/app/marketing");
+  redirect("/app/marketing?saved=1");
+}
+
+export async function pushMetaConversions() {
+  const user = await requireUser(["owner"]);
+  const { conversionFacts } = await import("@/lib/intake");
+  const { pushMetaCapi } = await import("@/lib/conversions");
+  const { viewStoreId } = await import("@/lib/scope");
+  const rows = await conversionFacts(query, await viewStoreId(user));
+  const result = await pushMetaCapi(rows.map((r) => ({
+    gclid: r.gclid, gbraid: r.gbraid, wbraid: r.wbraid, fbclid: r.fbclid, phone: r.phone,
+    conversionName: "Gold sale signed", conversionTime: new Date(r.signed_at).toISOString(),
+    conversionValue: Number(r.total) || 0, currency: "INR", channel: r.channel, ticketNumber: r.ticket_number,
+  })));
+  await audit(user.id, "Meta conversions pushed", `${result.status} ${result.sent} ${result.detail}`);
+  revalidatePath("/app/marketing");
+  redirect("/app/marketing?saved=1");
 }

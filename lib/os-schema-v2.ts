@@ -422,9 +422,14 @@ create table if not exists referral_ledger (
 
 alter table tickets add column if not exists referral_code text;
 alter table leads add column if not exists referral_code text not null default '';
+-- Keep the widened list here as well as in v3. Startup re-runs v2 before v3, so a
+-- narrow check would fail once leads already store google_ads, instagram, and the rest.
 alter table leads drop constraint if exists leads_channel_check;
 alter table leads add constraint leads_channel_check
-  check (channel in ('walkin','call','whatsapp','doorstep','web','meta','telephony'));
+  check (channel in (
+    'walkin','call','whatsapp','doorstep','web','meta','telephony',
+    'gmb','google_ads','meta_ads','instagram','website','direct_call','walk_in','referral'
+  ));
 
 create table if not exists pincode_routes (
   pincode text primary key,

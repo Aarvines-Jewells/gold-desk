@@ -47,6 +47,14 @@ With `DATABASE_URL` empty, data is kept in a local file database under `.data/`.
 
 Set `DATABASE_URL` to a Postgres database (the schema is applied on start), plus `SESSION_SECRET` and `APP_URL`. The app refuses to start in production without `DATABASE_URL`.
 
+Marketing and calling connectors (all optional except the webhook secrets once those URLs are public):
+
+- `POST /api/leads/inbound` needs `LEAD_WEBHOOK_SECRET`. An empty secret is refused.
+- `POST /api/calls/webhook` needs `CALL_WEBHOOK_SECRET`.
+- `POST /api/appointments/inbound` needs `AI_AGENT_SECRET` (or `LEAD_WEBHOOK_SECRET`).
+- `GET`/`POST /api/webhooks/meta` needs `META_WEBHOOK_VERIFY_TOKEN` and `META_APP_SECRET`.
+- WhatsApp Cloud API uses `WHATSAPP_PHONE_NUMBER_ID` and `WHATSAPP_ACCESS_TOKEN`. If those are empty, `OUTBOUND_WHATSAPP_URL` is still used, otherwise the send is logged and skipped.
+
 ## Checks
 
 ```bash
