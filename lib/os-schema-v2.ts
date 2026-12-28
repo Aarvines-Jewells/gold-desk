@@ -197,10 +197,21 @@ alter table payments add column if not exists provider_ref text not null default
 -- payments are frozen except reversal; new verification columns are written at insert time.
 
 -- ---------- identity indexes for watchlist ----------
+-- Signed, declined and void tickets are frozen. Backfill phone_key with the
+-- trigger off, the same way store_id was filled in, then turn it back on.
+-- Normal app writes stay blocked.
 
 alter table tickets add column if not exists phone_key text;
-update tickets set phone_key = right(regexp_replace(phone, '[^0-9]', '', 'g'), 10)
- where phone_key is null or phone_key = '';
+alter table tickets disable trigger tickets_frozen;
+do $$
+begin
+  update tickets set phone_key = right(regexp_replace(phone, '[^0-9]', '', 'g'), 10)
+   where phone_key is null or phone_key = '';
+  alter table tickets enable trigger tickets_frozen;
+exception when others then
+  alter table tickets enable trigger tickets_frozen;
+  raise;
+end $$;
 create index if not exists tickets_phone_key on tickets (phone_key);
 
 alter table ticket_kyc add column if not exists id_key text;
