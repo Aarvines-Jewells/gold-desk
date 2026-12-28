@@ -61,3 +61,72 @@ test("v2 schema applies, keeps compliance constraints, and runs treasury workflo
     assert.equal(loan.length, 0);
   });
 });
+
+async function withFreshDb(fn: (exec: (sql: string) => Promise<void>, q: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<void>) {
+  if (url) {
+    const postgres = (await import("postgres")).default;
+    const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
+    try {
+      await sql.unsafe("drop schema public cascade; create schema public;");
+      await fn(
+        async (text) => { await sql.unsafe(text); },
+        async (text, params = []) => (await sql.unsafe(text, params as never[])) as unknown as Record<string, unknown>[],
+      );
+    } finally {
+      await sql.end({ timeout: 2 });
+    }
+    return;
+  }
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  await fn(
+    async (text) => { await db.exec(text); },
+    async (text, params = []) => (await db.query(text, params)).rows as Record<string, unknown>[],
+  );
+  await db.close();
+}
+
+test("v2 startup backfill succeeds on a database that already has signed, declined and void tickets", async () => {
+  await withFreshDb(async (exec, q) => {
+    await exec(SCHEMA + OS_SCHEMA);
+    await q("insert into users (email, name, role, password_hash) values ('owner@test', 'Owner', 'owner', 'x')");
+    const [{ id: uid }] = await q("select id from users limit 1") as { id: number }[];
+    const [{ id: sid }] = await q("select id from stores where code = 'GGN'") as { id: number }[];
+    await q(
+      `insert into tickets (number, status, customer_name, phone, source, visit_type, created_by, store_id, signed_at, total)
+       values ('GD-00003', 'signed', 'Prod Seller', '98765 43210', 'walkin', 'shop', $1, $2, now(), 10000)`,
+      [uid, sid],
+    );
+    await q(
+      `insert into tickets (number, status, customer_name, phone, source, visit_type, created_by, store_id)
+       values ('GD-00004', 'declined', 'Declined Seller', '9876543211', 'walkin', 'shop', $1, $2)`,
+      [uid, sid],
+    );
+    await q(
+      `insert into tickets (number, status, customer_name, phone, source, visit_type, created_by, store_id)
+       values ('GD-00005', 'void', 'Void Seller', '9876543212', 'walkin', 'shop', $1, $2)`,
+      [uid, sid],
+    );
+    const [{ id: tid }] = await q("select id from tickets where number = 'GD-00003'") as { id: number }[];
+    await q(
+      `insert into payments (ticket_id, mode, amount, utr, phone_key, paid_by, store_id)
+       values ($1, 'upi', 10000, 'UTRTEST1', '9876543210', $2, $3)`,
+      [tid, uid, sid],
+    );
+
+    await exec(OS_SCHEMA_V2);
+    await exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2);
+
+    const keys = await q("select number, phone_key from tickets order by number") as { number: string; phone_key: string }[];
+    assert.deepEqual(keys.map((r) => r.phone_key), ["9876543210", "9876543211", "9876543212"]);
+
+    await assert.rejects(
+      () => q("update tickets set customer_name = 'Hacked' where number = 'GD-00003'"),
+      /signed and can no longer be changed/,
+    );
+    await assert.rejects(
+      () => q("update tickets set customer_name = 'Hacked' where number = 'GD-00004'"),
+      /declined and can no longer be changed/,
+    );
+  });
+});
