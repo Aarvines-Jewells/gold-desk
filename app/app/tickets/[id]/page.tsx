@@ -437,12 +437,14 @@ export default async function TicketPage({
             <label className="text-sm">Note, if other<input className="input" name="gold_source_note" defaultValue={ticket.gold_source_note ?? ""} /></label>
             <SubmitButton className="btn-ghost" pendingText="Saving…">Save source</SubmitButton>
           </form>
-          <form action={saveCctv} className="mt-3 flex gap-2">
+          <form action={saveCctv} className="mt-3 grid gap-2 sm:grid-cols-2">
             <input type="hidden" name="ticket_id" value={ticket.id} />
             <input className="input" name="cctv_camera" placeholder="Camera or counter" defaultValue={ticket.cctv_camera ?? ""} />
+            <input className="input" name="cctv_nvr" placeholder="NVR name" defaultValue={ticket.cctv_nvr ?? ""} />
+            <input className="input" name="cctv_clip" placeholder="Clip or file reference" defaultValue={ticket.cctv_clip ?? ""} />
             <SubmitButton className="btn-ghost" pendingText="Saving…">Save CCTV</SubmitButton>
           </form>
-          {ticket.cctv_at && <p className="mt-1 text-xs text-stone-500">CCTV time {when(ticket.cctv_at)}.</p>}
+          {ticket.cctv_at && <p className="mt-1 text-xs text-stone-500">CCTV time {when(ticket.cctv_at)}{ticket.cctv_nvr ? ` · ${ticket.cctv_nvr}` : ""}{ticket.cctv_clip ? ` · ${ticket.cctv_clip}` : ""}.</p>}
           <form action={saveBill} className="mt-3">
             <input type="hidden" name="ticket_id" value={ticket.id} />
             <PhotoInput name="bill" label="Photo of a purchase bill, if they have one" camera="environment" onFile={ticket.bill_file !== null} />

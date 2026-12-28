@@ -98,4 +98,14 @@ Do not let a Vercel preview share the production database while this release is 
 
 ## What this release does not do
 
-Penny-drop, PAN API, DigiLocker, live MCX rates, and paying the customer through a bank API are still not connected. The books are an operational ledger for the desk, not a filed return. GST on the margin scheme, RCM on business sellers, TDS, TCS and e-invoicing stay with your CA. See the questions at the end of `docs/business-os.md`.
+Gold-loan / pledge release is not in this release.
+
+Penny-drop, PAN verification and bank payouts run in test mode until the provider keys in `.env.example` are set. Live IBJA/MCX sync is optional; a manual 24K rate can still be saved and pushed to branches. DigiLocker is not connected. The books are an operational ledger for the desk, not a filed return. GST on the margin scheme, RCM on business sellers, TDS, TCS and e-invoicing stay with your CA. See the questions at the end of `docs/business-os.md`.
+
+## Multi-branch desk
+
+- **Treasury**: cash float min/max, HQ top-up request → approval → disbursement, inter-branch cash/gold vouchers (dispatch, in transit, receive), hub lots and transit manifests.
+- **Approvals**: payouts and top-ups above the maker's rupee limit wait for a different person.
+- **Radar / Alerts / Hedge**: branch matrix, stale rates and calibration reminders, unhedged gold.
+- **Security**: optional store IP allowlist and geofence, TOTP, session revoke.
+- Close the day only after two people have signed the vault handover.

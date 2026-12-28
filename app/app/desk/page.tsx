@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
+import { AlertBanners } from "@/components/AlertBanners";
+import { listAlerts, refreshAlerts } from "@/lib/alerts";
 import { syncBooks } from "@/lib/postings";
 import { deskNumbers } from "@/lib/os-data";
 import { getCompliance } from "@/lib/data";
@@ -8,9 +10,11 @@ import { inr } from "@/lib/format";
 import { viewStoreId } from "@/lib/scope";
 
 export default async function DeskPage() {
-  const user = await requireUser(["owner", "manager", "accountant"]);
+  const user = await requireUser(["owner", "manager", "accountant", "area_manager", "treasury"]);
   await syncBooks();
+  await refreshAlerts();
   const view = await viewStoreId(user);
+  const alerts = await listAlerts(view);
   const [d, policy] = await Promise.all([deskNumbers(view), getCompliance()]);
   const monthCash = await query<{ phone: string; cash: number }>(
     `select t.phone, coalesce(sum(p.amount), 0)::int as cash
@@ -55,6 +59,7 @@ export default async function DeskPage() {
     <>
       <h1 className="mb-1 text-xl font-bold">Today</h1>
       <p className="mb-4 text-sm text-stone-600">{view ? "This store" : "All stores"} · {d.day}. Margin is what the quote kept before melt loss, refining and expenses. The books page has the profit after those.</p>
+      <AlertBanners alerts={alerts} />
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {cards.map(([label, value]) => (
           <li key={label} className="card p-3">

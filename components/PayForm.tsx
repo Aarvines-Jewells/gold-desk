@@ -62,11 +62,16 @@ export function PayForm({
             )}
             <div>
               <label className="label" htmlFor="utr">Bank reference (UTR) of the transfer</label>
-              <input className="input uppercase" id="utr" name="utr" required minLength={6} maxLength={30} autoCapitalize="characters" autoComplete="off" defaultValue={v.utr} />
+              <input className="input uppercase" id="utr" name="utr" minLength={6} maxLength={30} autoCapitalize="characters" autoComplete="off" defaultValue={v.utr} />
+              <p className="mt-1 text-xs text-stone-500">Leave blank if you send the money through the bank API; the UTR is captured automatically.</p>
             </div>
             <label className="flex items-start gap-2 text-sm sm:col-span-2">
               <input type="checkbox" name="name_checked" required className="mt-1 size-4" />
               <span>I checked the account holder&apos;s name shown by the bank or UPI app before sending the money.</span>
+            </label>
+            <label className="flex items-start gap-2 text-sm sm:col-span-2">
+              <input type="checkbox" name="live_payout" className="mt-1 size-4" />
+              <span>Send this payout through the bank API (test mode if keys are not set) and capture the UTR.</span>
             </label>
             {isOwner && (
               <div className="sm:col-span-2">

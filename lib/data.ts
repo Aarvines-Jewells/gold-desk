@@ -135,6 +135,10 @@ export type Ticket = {
   gold_source_note: string | null;
   cctv_camera: string | null;
   cctv_at: Date | null;
+  cctv_nvr: string | null;
+  cctv_clip: string | null;
+  cctv_from: Date | null;
+  cctv_to: Date | null;
   melt_hold_until: Date | null;
   lot_hold_until: string | null;
   hold_override_by: number | null;
@@ -193,10 +197,11 @@ const TICKET_COLS = `t.*, u.name as created_by_name,
   (select coalesce(sum(p.amount), 0)::int from payments p where p.ticket_id = t.id and p.reversed_at is null) as paid,
   (select v.number from vouchers v where v.ticket_id = t.id) as voucher_no`;
 
-/** Field executives see only their own tickets. Everyone except the owner is held to their store. */
+/** Field executives see only their own tickets. Multi-store roles see mapped stores. Everyone else is held to their store. */
 function scope(user: User, n: number) {
   if (user.role === "owner") return { sql: "", params: [] as unknown[] };
-  const store = ` and t.store_id = (select store_id from users where id = $${n})`;
+  const store = ` and (t.store_id = (select store_id from users where id = $${n})
+    or t.store_id in (select store_id from user_stores where user_id = $${n}))`;
   return user.role === "field"
     ? { sql: ` and t.created_by = $${n}${store}`, params: [user.id] }
     : { sql: store, params: [user.id] };
@@ -206,11 +211,11 @@ export async function listTickets(user: User, search = ""): Promise<Ticket[]> {
   const s = scope(user, 1);
   const params: unknown[] = [...s.params];
   let where = "";
-  const storeId = user.role === "owner" ? await viewStoreId(user) : null;
+  const storeId = await viewStoreId(user);
   if (storeId) {
     params.push(storeId);
     where += ` and t.store_id = $${params.length}`;
-  } else if (user.role === "owner") {
+  } else {
     where += " and coalesce((select is_test from stores where id = t.store_id), false) = false";
   }
   const term = search.trim().slice(0, 60);
@@ -287,11 +292,14 @@ export type Kyc = {
   verified_by: number | null;
   verified_by_name: string | null;
   verified_at: Date | null;
+  pan_status: string;
+  pan_name: string;
+  pan_provider: string;
 };
 
 const KYC_COLS = `k.ticket_id, k.legal_name, to_char(k.dob, 'YYYY-MM-DD') as dob, k.address, k.id_type, k.id_number,
   k.aadhaar_last4, k.aadhaar_consent, k.data_consent, k.id_file, k.photo_file, k.form97_file, k.verified_by, k.verified_at,
-  v.name as verified_by_name`;
+  v.name as verified_by_name, coalesce(k.pan_status, '') as pan_status, coalesce(k.pan_name, '') as pan_name, coalesce(k.pan_provider, '') as pan_provider`;
 
 export async function getKyc(ticketId: number): Promise<Kyc | null> {
   const [row] = await query<Kyc>(
@@ -332,12 +340,15 @@ export type Payment = {
   paid_at: Date;
   reversed_at: Date | null;
   reverse_reason: string | null;
+  penny_status: string;
+  payout_provider: string;
 };
 
 export async function getPayments(ticketId: number): Promise<Payment[]> {
   return query<Payment>(
     `select p.id, p.ticket_id, p.mode, p.amount, p.holder_name, p.account_no, p.ifsc, p.upi_id, p.utr, p.name_matched,
-            p.exception_reason, u.name as paid_by_name, p.paid_at, p.reversed_at, p.reverse_reason
+            p.exception_reason, u.name as paid_by_name, p.paid_at, p.reversed_at, p.reverse_reason,
+            coalesce(p.penny_status, '') as penny_status, coalesce(p.payout_provider, '') as payout_provider
        from payments p join users u on u.id = p.paid_by where p.ticket_id = $1 order by p.id`,
     [ticketId],
   );
@@ -397,7 +408,8 @@ export async function holdMatch(d: { phone?: string; idNumber?: string; accountN
       { phone: h.phone, idNumber: h.id_number, account: h.account_no, name: h.name },
     );
     const named = d.name && h.name && nameTokens(d.name).length >= 2 && nameScore(d.name, h.name) >= 1;
-    if (why.length > 0 || named) return h;
+    const strong = why.some((r) => r !== "name-dob");
+    if (strong || named) return h;
   }
   return null;
 }

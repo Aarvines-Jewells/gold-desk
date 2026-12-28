@@ -36,7 +36,8 @@ export async function setStore(form: FormData) {
   const raw = String(form.get("store") ?? "all");
   const jar = await cookies();
   const opts = { httpOnly: true, sameSite: "lax" as const, path: "/", maxAge: 3600 * 24 * 400 };
-  if (user.role !== "owner") jar.set("gd_store", String(await writeStoreId(user)), opts);
+  const { MULTI_STORE } = await import("@/lib/rbac");
+  if (user.role !== "owner" && !MULTI_STORE.includes(user.role)) jar.set("gd_store", String(await writeStoreId(user)), opts);
   else if (raw === "all") jar.set("gd_store", "all", opts);
   else {
     const store = await getStore(Number(raw));
@@ -115,6 +116,12 @@ export async function closeDay(form: FormData) {
   const expected = open.opening_cash - Number(moved?.out ?? 0) - Math.round(Number(moved?.exp ?? 0)) + Number(moved?.inn ?? 0);
   const variance = counted - expected;
   if (variance !== 0 && reason.length < 5) fail("/app/day", "The count does not match. Write the reason before the owner signs off.");
+  const [vault] = await query<{ n: number }>(
+    `select count(*)::int as n from shift_handovers
+      where store_id = $1 and day = $2::date and kind = 'eod_vault' and to_user is not null`,
+    [store.id, day],
+  );
+  if (!vault?.n) fail("/app/day", "Two people must sign the vault packet count on Shift handover before the day is closed.");
   const purity = await query<{ band: string; grams: number }>(
     `select round(it.purity)::int::text as band, sum(it.gross_weight - it.deduct_weight)::float8 as grams
        from ticket_items it join tickets t on t.id = it.ticket_id
@@ -218,7 +225,11 @@ export async function launchStore(form: FormData) {
       [code, name, legal || name, gstin || null, address, city, state, pin, phone, opening, prefix, owner.id],
     );
     const hash = await bcrypt.hash(staffPassword, 12);
-    await q("insert into users (email, name, role, password_hash, store_id) values ($1,$2,'manager',$3,$4)", [staffEmail, staffName, hash, id]);
+    const [{ id: managerId }] = await q<{ id: number }>(
+      "insert into users (email, name, role, password_hash, store_id) values ($1,$2,'manager',$3,$4) returning id",
+      [staffEmail, staffName, hash, id],
+    );
+    await q("insert into user_stores (user_id, store_id) values ($1,$2) on conflict do nothing", [managerId, id]);
     await q(
       `insert into devices (kind, label, accuracy_class, certificate_no, verified_on, valid_until, location, added_by, store_id)
        values ('scale',$1,$2,$3,$4::date,$5::date,'shop',$6,$7)`,

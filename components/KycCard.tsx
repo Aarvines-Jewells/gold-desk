@@ -36,6 +36,7 @@ export function KycCard({
           {complete ? "Complete" : "Not complete"}
         </span>
       </div>
+      {kyc?.pan_status && <p className="mb-2 text-xs text-stone-600">PAN check: {kyc.pan_status}{kyc.pan_name ? ` · ${kyc.pan_name}` : ""}{kyc.pan_provider ? ` · ${kyc.pan_provider}` : ""}</p>}
       {!complete && (
         <p className="mb-3 text-sm text-stone-600">
           The customer cannot sign and cannot be paid until this is complete. Still needed: {missing.join(", ").toLowerCase()}.

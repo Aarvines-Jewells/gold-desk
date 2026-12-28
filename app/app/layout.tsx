@@ -1,18 +1,19 @@
 import { logout } from "@/app/actions";
 import { AppNav, type NavLink } from "@/components/AppNav";
 import { StoreSwitcher } from "@/components/StoreSwitcher";
-import { CAN_WRITE_TICKETS, SENIOR, requireUser } from "@/lib/auth";
+import { BOOKS, CAN_WRITE_TICKETS, COMPLIANCE_DESK, MULTI_STORE, SENIOR, TREASURY_DESK, requireUser } from "@/lib/auth";
 import { getBrand } from "@/lib/data";
-import { listStores, viewStoreId } from "@/lib/scope";
+import { storesForUser, viewStoreId } from "@/lib/scope";
 
 export const dynamic = "force-dynamic";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const [brand, stores, view] = await Promise.all([getBrand(), listStores(user.role === "owner"), viewStoreId(user)]);
+  const [brand, stores, view] = await Promise.all([getBrand(), storesForUser(user, user.role === "owner"), viewStoreId(user)]);
   const senior = SENIOR.includes(user.role);
   const owner = user.role === "owner";
-  const books = senior || user.role === "accountant";
+  const books = BOOKS.includes(user.role);
+  const multi = MULTI_STORE.includes(user.role);
 
   const tickets: NavLink = { href: "/app", label: "Tickets", icon: "tickets" };
   const add: NavLink = { href: "/app/tickets/new", label: "New ticket", icon: "new" };
@@ -29,16 +30,25 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const board: NavLink = { href: "/", label: "Rate board", icon: "board" };
 
   const links: NavLink[] = [
-    ...(owner || senior ? [desk] : []),
+    ...(owner || senior || user.role === "treasury" ? [desk] : []),
     tickets,
     ...(CAN_WRITE_TICKETS.includes(user.role) ? [add] : []),
     day,
-    ...(senior ? [stock, dispatch, { href: "/app/register", label: "Register", icon: "register" } as NavLink] : []),
+    { href: "/app/queue", label: "Queue", icon: "tickets" },
+    { href: "/app/handover", label: "Handover", icon: "day" },
+    ...(senior || user.role === "treasury" ? [stock, dispatch, { href: "/app/register", label: "Register", icon: "register" } as NavLink] : []),
+    ...(TREASURY_DESK.includes(user.role) ? [{ href: "/app/treasury", label: "Treasury", icon: "books" } as NavLink] : []),
+    ...(senior || user.role === "treasury" ? [{ href: "/app/approvals", label: "Approvals", icon: "holds" } as NavLink] : []),
     ...(books ? [ledger, { href: "/app/expenses", label: "Expenses", icon: "books" } as NavLink, invoices, reports] : []),
-    ...(senior ? [leads, { href: "/app/customers", label: "Customers", icon: "leads" } as NavLink] : []),
+    ...(senior ? [leads, { href: "/app/customers", label: "Customers", icon: "leads" } as NavLink, { href: "/app/referrals", label: "Referrals", icon: "leads" } as NavLink] : []),
+    { href: "/app/appointments", label: "Appointments", icon: "leads" },
     ...(owner ? [{ href: "/app/marketing", label: "Marketing", icon: "leads" } as NavLink] : []),
     staff,
-    ...(senior ? [{ href: "/app/holds", label: "Hold list", icon: "holds" } as NavLink, { href: "/app/police", label: "Police", icon: "holds" } as NavLink] : []),
+    ...(COMPLIANCE_DESK.includes(user.role) ? [{ href: "/app/holds", label: "Hold list", icon: "holds" } as NavLink, { href: "/app/police", label: "Police", icon: "holds" } as NavLink] : []),
+    { href: "/app/alerts", label: "Alerts", icon: "holds" },
+    ...(owner || user.role === "area_manager" || user.role === "treasury" ? [{ href: "/app/radar", label: "Radar", icon: "reports" } as NavLink] : []),
+    ...(owner || user.role === "treasury" ? [{ href: "/app/hedge", label: "Hedge", icon: "rates" } as NavLink] : []),
+    { href: "/app/security", label: "Security", icon: "settings" },
     { href: "/app/sop", label: "What to do", icon: "audit" },
     ...(owner ? [{ href: "/app/str", label: "STR drafts", icon: "audit" } as NavLink] : []),
     ...(owner ? [{ href: "/app/stores", label: "Stores", icon: "stores" } as NavLink, rates, { href: "/app/settings", label: "Settings", icon: "settings" } as NavLink, { href: "/app/audit", label: "Audit log", icon: "audit" } as NavLink] : []),
@@ -46,14 +56,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   ];
   const tabs: NavLink[] = owner ? [desk, tickets, add, day]
     : senior ? [desk, tickets, add, day]
-    : user.role === "accountant" ? [tickets, ledger, invoices, day]
+    : user.role === "accountant" || user.role === "treasury" ? [tickets, ledger, invoices, day]
     : [tickets, add, day, board];
 
   return (
     <div>
       <AppNav brandName={brand.brandName} userName={user.name} role={user.role} tabs={tabs} links={links} logout={logout} />
       <main className="mx-auto min-w-0 max-w-5xl px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-4 md:pb-10">
-        <StoreSwitcher stores={stores.filter((s) => owner || s.id === view)} current={view} owner={owner} />
+        <StoreSwitcher stores={stores.filter((s) => owner || multi || s.id === view)} current={view} owner={owner || multi} />
         {children}
       </main>
     </div>

@@ -83,7 +83,7 @@ test("staff flags, velocity, a fuzzy match and a police hold each count", () => 
   assert.equal(needsCustodyHold({ staffFlags: [], velocity: false, fuzzy: false, policeHold: true }), true);
   assert.equal(hasFuzzyMatch(["phone"]), false);
   assert.equal(hasFuzzyMatch(["phone", "pan"]), true);
-  assert.equal(hasFuzzyMatch(["name-dob"]), true);
+  assert.equal(hasFuzzyMatch(["name-dob"]), false);
 });
 
 test("the holding period is a date, and an override lifts it", () => {

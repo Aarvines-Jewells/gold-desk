@@ -108,17 +108,24 @@ export async function saveKyc(_prev: FormState, form: FormData): Promise<FormSta
     };
     const idFile = (await store("id_image", idPhoto.b64)) ?? existing?.id_file ?? null;
     const photoFile = (await store("customer_photo", facePhoto.b64)) ?? existing?.photo_file ?? null;
+    let panStatus = "", panName = "", panProvider = "";
+    if (k.id_type === "pan") {
+      const { verifyPan } = await import("@/lib/providers");
+      const pan = await verifyPan(k.id_number, k.legal_name);
+      panStatus = pan.status; panName = pan.name; panProvider = pan.provider;
+    }
     await q(
       `insert into ticket_kyc (ticket_id, legal_name, dob, address, id_type, id_number, aadhaar_last4, aadhaar_consent,
-                               data_consent, id_file, photo_file, verified_by, verified_at)
-       values ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12, case when $12::int is null then null else now() end)
+                               data_consent, id_file, photo_file, verified_by, verified_at, pan_status, pan_name, pan_provider, pan_checked_at)
+       values ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12, case when $12::int is null then null else now() end, $13, $14, $15, case when $13 = '' then null else now() end)
        on conflict (ticket_id) do update set
          legal_name = excluded.legal_name, dob = excluded.dob, address = excluded.address, id_type = excluded.id_type,
          id_number = excluded.id_number, aadhaar_last4 = excluded.aadhaar_last4, aadhaar_consent = excluded.aadhaar_consent,
          data_consent = excluded.data_consent, id_file = excluded.id_file, photo_file = excluded.photo_file,
-         verified_by = excluded.verified_by, verified_at = excluded.verified_at, updated_at = now()`,
+         verified_by = excluded.verified_by, verified_at = excluded.verified_at, updated_at = now(),
+         pan_status = excluded.pan_status, pan_name = excluded.pan_name, pan_provider = excluded.pan_provider, pan_checked_at = excluded.pan_checked_at`,
       [ticket.id, k.legal_name, k.dob, k.address, k.id_type, k.id_number, k.aadhaar_last4 || null,
-       k.aadhaar_consent && !!k.aadhaar_last4, k.data_consent, idFile, photoFile, seen ? user.id : null],
+       k.aadhaar_consent && !!k.aadhaar_last4, k.data_consent, idFile, photoFile, seen ? user.id : null, panStatus, panName, panProvider],
     );
     const complete = seen && idFile && photoFile;
     await logEvent(q, ticket.id, user.id, complete ? "KYC completed" : "KYC details saved",
@@ -202,6 +209,7 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
   };
   const reason = text(form, "exception_reason", 300);
   const cash = p.mode === "cash", upi = p.mode === "upi";
+  if (!cash && form.get("live_payout") === "on" && !p.utr) p.utr = "PENDING";
   const total = ticket.total ?? 0;
 
   const error = await tx(async (q): Promise<string | null> => {
@@ -212,6 +220,18 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
     if (await hasOpenDispute(ticket.id, q)) return "A dispute is open on this ticket. Payout is on hold until the owner or a manager closes it.";
     const problem = paymentProblem(p, total - paid);
     if (problem) return problem;
+    const { payoutNeedsApproval } = await import("@/lib/approvals-data");
+    if (await payoutNeedsApproval(user.role, p.amount, ticket.store_id)) {
+      const [ok] = await q(
+        `select 1 from approvals where kind = 'payout' and ref_id = $1 and amount = $2 and status = 'approved' order by id desc limit 1`,
+        [ticket.id, p.amount],
+      );
+      if (!ok) {
+        const { queueApproval } = await import("@/lib/approvals-data");
+        await queueApproval(q, { kind: "payout", storeId: ticket.store_id, amount: p.amount, makerId: user.id, refTable: "tickets", refId: ticket.id, note: ticket.number ?? "" });
+        return "This payout is above your limit. It is waiting in Approvals for a checker.";
+      }
+    }
 
     let matched = true;
     if (cash) {
@@ -239,9 +259,29 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
         await audit(user.id, "Hold list match on payment", `${ticket.number}: account ending ${accountNo!.slice(-4)}. Entry: ${held.note}`, q);
         return "This bank account is on the hold list. Do not pay. Tell the owner now.";
       }
-      const [dup] = await q("select 1 from payments where utr = $1", [p.utr]);
-      if (dup) return "That bank reference (UTR) is already recorded on a payment. Check the reference.";
+      if (p.utr !== "PENDING") {
+        const [dup] = await q("select 1 from payments where utr = $1", [p.utr]);
+        if (dup) return "That bank reference (UTR) is already recorded on a payment. Check the reference.";
+      }
       matched = sameName(p.holder_name, kyc.legal_name);
+      if (!upi) {
+        const { pennyDrop, namesClose } = await import("@/lib/providers");
+        const penny = await pennyDrop(p.account_no, p.ifsc, kyc.legal_name);
+        if (penny.name && !namesClose(penny.name, kyc.legal_name) && user.role !== "owner")
+          return `Penny-drop returned ${penny.name}, which does not match ${kyc.legal_name}.`;
+        if (penny.ok && penny.name) matched = matched && namesClose(penny.name, kyc.legal_name);
+      }
+      if (form.get("live_payout") === "on" && (p.mode === "imps" || p.mode === "neft" || p.mode === "rtgs" || p.mode === "upi")) {
+        const { sendPayout } = await import("@/lib/providers");
+        const sent = await sendPayout({
+          amount: p.amount, mode: p.mode as "imps" | "neft" | "rtgs" | "upi",
+          account: p.account_no, ifsc: p.ifsc, upi: p.upi_id, name: kyc.legal_name, ref: `${ticket.id}-${Date.now()}`,
+        });
+        if (!sent.ok) return sent.error ?? "The payout provider did not send the money.";
+        p.utr = sent.utr;
+        const [dupLive] = await q("select 1 from payments where utr = $1", [p.utr]);
+        if (dupLive) return "That bank reference (UTR) is already recorded on a payment. Check the reference.";
+      }
       const others = (await otherNamesOnAccount(q, ticket.id, accountNo, upiId)).filter((n) => !sameName(n, kyc.legal_name));
       if (!matched || others.length > 0) {
         const why = !matched
@@ -254,15 +294,23 @@ export async function recordPayment(_prev: FormState, form: FormData): Promise<F
 
     await q(
       `insert into payments (ticket_id, mode, amount, holder_name, account_no, ifsc, upi_id, utr, name_matched,
-                             exception_reason, phone_key, id_key, paid_by, store_id)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+                             exception_reason, phone_key, id_key, paid_by, store_id, penny_status, payout_provider)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
       [ticket.id, p.mode, p.amount, cash ? null : p.holder_name, cash || upi ? null : p.account_no, cash || upi ? null : p.ifsc,
-       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id, ticket.store_id],
+       upi ? p.upi_id : null, cash ? null : p.utr, matched, !cash && reason ? reason : null, phoneKey(ticket.phone), kyc.id_number, user.id, ticket.store_id,
+       cash ? "" : "checked", cash ? "" : "manual"],
     );
     const to = cash ? "" : upi ? ` to ${p.upi_id}` : ` to account ending ${p.account_no.slice(-4)}`;
     await logEvent(q, ticket.id, user.id, "Payment recorded",
       `${rupees(p.amount)} by ${PAY_MODES[p.mode as keyof typeof PAY_MODES]}${to}${cash ? "" : `, ref ${p.utr}`}${!cash && reason ? `. Exception allowed: ${reason}` : ""}`);
-    if (paid + p.amount === total) await logEvent(q, ticket.id, user.id, "Paid in full", rupees(total));
+    if (paid + p.amount === total) {
+      await logEvent(q, ticket.id, user.id, "Paid in full", rupees(total));
+      const [store] = await q<{ google_review_url: string }>("select google_review_url from stores where id = $1", [ticket.store_id]);
+      if (store?.google_review_url) {
+        const { sendReviewWhatsApp } = await import("@/lib/digest");
+        await sendReviewWhatsApp(ticket.phone, store.google_review_url);
+      }
+    }
     return null;
   });
   if (error) return back(error);

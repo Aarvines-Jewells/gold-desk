@@ -1,5 +1,6 @@
 import "server-only";
 import { OS_SCHEMA } from "./os-schema";
+import { OS_SCHEMA_V2 } from "./os-schema-v2";
 import { SCHEMA } from "./schema";
 
 // One query interface over two drivers: Postgres in production (DATABASE_URL),
@@ -30,7 +31,7 @@ async function connect(): Promise<Driver> {
       tx: (fn) => sql.begin((t) => fn(run(t as unknown as Runner))) as unknown as Promise<never>,
     };
     // One implicit transaction; the lock stops two instances starting at once from colliding.
-    await sql.unsafe("select pg_advisory_xact_lock(771001);" + SCHEMA + OS_SCHEMA);
+    await sql.unsafe("select pg_advisory_xact_lock(771001);" + SCHEMA + OS_SCHEMA + OS_SCHEMA_V2);
   } else {
     if (process.env.NODE_ENV === "production" && !process.env.ALLOW_LOCAL_DB)
       throw new Error("DATABASE_URL is required in production");
@@ -46,7 +47,7 @@ async function connect(): Promise<Driver> {
           fn((async (text: string, params: unknown[] = []) => (await t.query(text, params)).rows) as Query),
         ),
     };
-    await db.exec(SCHEMA + OS_SCHEMA);
+    await db.exec(SCHEMA + OS_SCHEMA + OS_SCHEMA_V2);
   }
   await seedOwner(driver.query);
   try {

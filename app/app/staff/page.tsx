@@ -1,4 +1,6 @@
+import { saveTarget } from "@/app/hq";
 import { checkIn, checkOut, setDuty } from "@/app/os";
+import { incentivePayout, meltAccuracy } from "@/lib/ops-rules";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { requireUser } from "@/lib/auth";
@@ -54,6 +56,8 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
           <li key={s.id} className="card flex justify-between"><span>{s.name}</span><span className="tabular-nums">{s.tickets} tickets · {inr(Number(s.payout))}</span></li>
         ))}
       </ul>
+      <h2 className="mb-2 font-semibold">Appraiser scorecards this month</h2>
+      <Scorecards storeId={storeId} day={day} owner={user.role === "owner" || user.role === "area_manager"} />
       <h2 className="mb-2 font-semibold">Open tasks today</h2>
       <ul className="mb-4 space-y-2 text-sm">
         {tasks.length === 0 && <li className="text-stone-500">None. Open the day to create the list.</li>}
@@ -84,5 +88,47 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
         </>
       )}
     </>
+  );
+}
+
+async function Scorecards({ storeId, day, owner }: { storeId: number | null; day: string; owner: boolean }) {
+  const rows = await query<{ id: number; name: string; grams: number; estimate: number; melt: number; target: number; per: number }>(
+    `select u.id, u.name,
+            coalesce(sum((it.gross_weight - it.deduct_weight) * it.purity / 100),0)::float8 as grams,
+            coalesce(sum(t.estimate_total),0)::float8 as estimate,
+            coalesce(sum(t.total),0)::float8 as melt,
+            coalesce(max(st.gram_target),0)::float8 as target,
+            coalesce(max(st.incentive_per_gram),0)::float8 as per
+       from users u
+       left join tickets t on t.created_by = u.id and t.status = 'signed'
+         and (t.signed_at at time zone 'Asia/Kolkata')::date >= date_trunc('month', $2::date)
+       left join ticket_items it on it.ticket_id = t.id and it.stage = case when t.estimate_at is null then 'quote' else 'melt' end
+       left join staff_targets st on st.user_id = u.id and st.month = date_trunc('month', $2::date)::date
+      where ($1::int is null or u.store_id = $1)
+      group by u.id, u.name order by grams desc`,
+    [storeId, day],
+  );
+  return (
+    <ul className="mb-4 space-y-2 text-sm">
+      {rows.map((r) => {
+        const acc = meltAccuracy(Number(r.estimate) || Number(r.melt), Number(r.melt));
+        const inc = incentivePayout(Number(r.grams), Number(r.target), Number(r.per));
+        return (
+          <li key={r.id} className="card">
+            <p className="font-semibold">{r.name}</p>
+            <p>{Number(r.grams).toFixed(3)} g · melt accuracy {acc}% · target {Number(r.target).toFixed(1)} g · incentive {inr(inc.amount)}</p>
+            {owner && (
+              <form action={saveTarget} className="mt-2 grid gap-2 sm:grid-cols-3">
+                <input type="hidden" name="user_id" value={r.id} />
+                <input type="hidden" name="store_id" value={storeId ?? ""} />
+                <input className="input" name="gram_target" type="number" step="0.001" placeholder="Gram target" defaultValue={r.target || ""} />
+                <input className="input" name="incentive_per_gram" type="number" step="0.01" placeholder="Rs per extra gram" defaultValue={r.per || ""} />
+                <SubmitButton className="btn-ghost" pendingText="Saving…">Save target</SubmitButton>
+              </form>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
