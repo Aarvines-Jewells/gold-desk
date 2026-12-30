@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { AlertBanners } from "@/components/AlertBanners";
+import { PageHeader } from "@/components/PageHeader";
 import { listAlerts, refreshAlerts } from "@/lib/alerts";
 import { syncBooks } from "@/lib/postings";
 import { deskNumbers } from "@/lib/os-data";
@@ -57,8 +58,7 @@ export default async function DeskPage() {
   ];
   return (
     <>
-      <h1 className="mb-1 text-xl font-bold">Today</h1>
-      <p className="mb-4 text-sm text-stone-600">{view ? "This store" : "All stores"} · {d.day}. Margin is what the quote kept before melt loss, refining and expenses. The books page has the profit after those.</p>
+      <PageHeader title="Today" description={`${view ? "This store" : "All stores"} · ${d.day}. Margin is what the quote kept before melt loss, refining and expenses. The books page has the profit after those.`} />
       <AlertBanners alerts={alerts} />
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {cards.map(([label, value]) => (

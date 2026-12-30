@@ -8,8 +8,8 @@ export default async function TwoFactorPage({ searchParams }: { searchParams: Pr
   if (!(await pending2faUser())) redirect("/login");
   const { error } = await searchParams;
   return (
-    <main className="mx-auto flex min-h-screen max-w-sm flex-col justify-center p-4">
-      <h1 className="mb-2 text-2xl font-bold">Authenticator code</h1>
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center p-4">
+      <h1 className="mb-2 text-3xl font-bold tracking-tight">Authenticator code</h1>
       <p className="mb-4 text-sm text-stone-600">Enter the 6-digit code from your authenticator app.</p>
       <Notice error={error} />
       <form action={verifyLogin2fa} className="card space-y-4">

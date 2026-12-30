@@ -1,12 +1,12 @@
 import { saveReferral } from "@/app/hq";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
-import { SENIOR, requireUser } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { inr } from "@/lib/format";
 
 export default async function ReferralsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  await requireUser(SENIOR);
+  await requireUser(["owner", "manager", "area_manager", "marketing"]);
   const { error, saved } = await searchParams;
   const codes = await query<{ id: number; code: string; partner_name: string; commission_bps: number; accrued: number }>(
     `select c.id, c.code, c.partner_name, c.commission_bps, coalesce(sum(l.commission),0)::int as accrued

@@ -12,7 +12,7 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
   const user = await requireUser();
   const { error, saved } = await searchParams;
   const storeId = await viewStoreId(user);
-  const senior = SENIOR.includes(user.role);
+  const senior = SENIOR.includes(user.role) || user.role === "hr";
   const month = todayIST().slice(0, 8) + "01";
   const rows = await query<{
     id: number; name: string; kind: LeaveKind; from_on: string; to_on: string; reason: string; status: string; user_id: number;

@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { SENIOR, requireUser } from "@/lib/auth";
+import { HR_EDIT, PAYROLL_PAY, SENIOR, requireUser } from "@/lib/auth";
 import { query, tx } from "@/lib/db";
 import { leaveDaysInMonth, leaveProblem, monthBounds, type LeaveKind } from "@/lib/leave-rules";
 import { cashKey } from "@/lib/ledger";
@@ -42,7 +42,7 @@ export async function requestLeave(form: FormData) {
 }
 
 export async function decideLeave(form: FormData) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser([...SENIOR, "hr"]);
   const path = "/app/staff/leave";
   const id = Number(form.get("id"));
   const status = text(form, "status", 12);
@@ -58,7 +58,7 @@ export async function decideLeave(form: FormData) {
 }
 
 export async function saveSalary(form: FormData) {
-  const user = await requireUser(["owner", "accountant", "area_manager"]);
+  const user = await requireUser(HR_EDIT);
   const path = "/app/staff/payroll";
   const userId = Number(form.get("user_id"));
   if (!Number.isInteger(userId)) fail(path, "Choose a staff member.");
@@ -80,7 +80,7 @@ export async function saveSalary(form: FormData) {
 }
 
 export async function runPayroll(form: FormData) {
-  const user = await requireUser(["owner", "accountant", "area_manager"]);
+  const user = await requireUser(HR_EDIT);
   const path = "/app/staff/payroll";
   const month = (text(form, "month", 10) || todayIST()).slice(0, 8) + "01";
   const storeId = await viewStoreId(user);
@@ -160,7 +160,7 @@ export async function runPayroll(form: FormData) {
 }
 
 export async function finalizePayroll(form: FormData) {
-  const user = await requireUser(["owner", "accountant"]);
+  const user = await requireUser(PAYROLL_PAY);
   const path = "/app/staff/payroll";
   const id = Number(form.get("run_id"));
   const [run] = await query<{ id: number; status: string; month: string; store_id: number | null }>(
@@ -213,7 +213,7 @@ export async function finalizePayroll(form: FormData) {
 }
 
 export async function payPayroll(form: FormData) {
-  const user = await requireUser(["owner", "accountant"]);
+  const user = await requireUser(PAYROLL_PAY);
   const path = "/app/staff/payroll";
   const id = Number(form.get("run_id"));
   const mode = text(form, "mode", 8) === "cash" ? "cash" : "bank";
@@ -242,7 +242,7 @@ export async function payPayroll(form: FormData) {
 export async function uploadStaffDocument(form: FormData) {
   const user = await requireUser();
   const path = "/app/staff/documents";
-  const senior = SENIOR.includes(user.role) || user.role === "accountant";
+  const senior = SENIOR.includes(user.role) || user.role === "accountant" || user.role === "hr";
   const userId = senior ? Number(form.get("user_id") || user.id) : user.id;
   const kind = text(form, "kind", 40) as StaffDocKind;
   if (!STAFF_DOC_KINDS.includes(kind)) fail(path, "Choose a document type.");

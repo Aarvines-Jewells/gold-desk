@@ -9,7 +9,7 @@ import { query, tx } from "@/lib/db";
 import { nextNumber, postTopupDisbursement, postTransferDispatch, postTransferReceipt } from "@/lib/treasury";
 import { insuranceAlert, receiveVariance, transferValue } from "@/lib/treasury-rules";
 import { generateTotpSecret, verifyTotp } from "@/lib/totp";
-import { pending2faUser, startSession, storeAccessProblem } from "@/lib/auth";
+import { pending2faUser, roleHome, startSession, storeAccessProblem } from "@/lib/auth";
 import { syncBullion, pushHqRateToBranches } from "@/lib/bullion";
 import { refreshAlerts } from "@/lib/alerts";
 import { audit, fail } from "@/lib/server";
@@ -23,15 +23,15 @@ export async function verifyLogin2fa(form: FormData) {
   const uid = await pending2faUser();
   if (!uid) fail("/login", "Sign in again.");
   const code = text(form, "code", 8);
-  const [user] = await query<{ totp_secret: string | null; totp_enabled: boolean; store_id: number | null }>(
-    "select totp_secret, totp_enabled, store_id from users where id = $1 and active", [uid],
+  const [user] = await query<{ totp_secret: string | null; totp_enabled: boolean; store_id: number | null; role: import("@/lib/rbac").Role }>(
+    "select totp_secret, totp_enabled, store_id, role from users where id = $1 and active", [uid],
   );
   if (!user?.totp_secret || !verifyTotp(user.totp_secret, code)) fail("/login/2fa", "That code is not valid.");
   const lat = Number(form.get("lat")), lng = Number(form.get("lng"));
   const problem = await storeAccessProblem(user.store_id, Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null);
   if (problem) fail("/login", problem);
   await startSession(uid!);
-  redirect("/app");
+  redirect(roleHome(user.role));
 }
 
 export async function beginTotp() {
@@ -385,7 +385,7 @@ export async function setTokenStatus(form: FormData) {
 }
 
 export async function saveReferral(form: FormData) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser(["owner", "manager", "area_manager", "marketing"]);
   const code = text(form, "code", 16).toUpperCase();
   if (code.length < 3) fail("/app/referrals", "Enter a referral code.");
   await query(

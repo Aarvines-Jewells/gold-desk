@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { approveBill, payBill, saveBill, saveVendor } from "@/app/ap";
 import { Notice } from "@/components/Notice";
+import { PageHeader } from "@/components/PageHeader";
 import { SubmitButton } from "@/components/SubmitButton";
 import { BOOKS, requireUser } from "@/lib/auth";
 import { agingBucket, agingTotals, DEFAULT_TDS_RATE, TDS_SECTIONS, VENDOR_CATEGORIES } from "@/lib/ap-rules";
@@ -37,8 +38,7 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
   const aging = agingTotals(bills.map((b) => ({ due_on: b.due_on, net_payable: Number(b.net_payable), status: b.status })), day);
   return (
     <>
-      <h1 className="mb-1 text-xl font-bold">Vendors and bills payable</h1>
-      <p className="mb-3 text-sm text-stone-600">Record the vendor, approve the bill to post input GST and TDS, then pay by cash, bank or the payout adapter.</p>
+      <PageHeader title="Vendors and bills payable" description="Record the vendor, approve the bill to post input GST and TDS, then pay by cash, bank or the payout adapter." />
       <Notice error={error} saved={saved} />
       <ul className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4 text-sm">
         <li className="card p-3"><p className="text-xs text-stone-500">Due</p><p className="font-semibold">{inr(aging.due)}</p></li>

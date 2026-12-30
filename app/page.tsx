@@ -10,11 +10,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   const sp = await searchParams;
   const [board, brand] = await Promise.all([getBoard(), getBrand()]);
   return (
-    <main className="mx-auto max-w-5xl p-4">
-      <header className="mb-6 mt-4">
-        <h1 className="text-3xl font-bold text-amber-800">{brand.brandName}</h1>
+    <main className="mx-auto max-w-5xl p-4 sm:p-6">
+      <header className="mb-6 mt-2 rounded-2xl border border-stone-200/80 bg-white p-5 shadow-sm sm:p-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">Published payout rates</p>
+        <h1 className="mt-1 text-3xl font-bold tracking-tight text-stone-900">{brand.brandName}</h1>
         <p className="text-sm text-stone-600">{brand.legalName}{brand.phone ? ` · ${brand.phone}` : ""}</p>
-        <p className="mt-3 max-w-2xl text-lg">Sell your gold at a published price. Our payout for every purity is on this page, and it is the rate on your slip.</p>
+        <p className="mt-3 max-w-2xl text-lg text-stone-700">Sell your gold at a published price. Our payout for every purity is on this page, and it is the rate on your slip.</p>
       </header>
       {board ? <RateBoard initial={board} /> : <p className="card">Today&rsquo;s payout rates have not been published yet. Please check back shortly.</p>}
       <section className="card mt-6">

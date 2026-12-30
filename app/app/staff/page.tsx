@@ -1,10 +1,11 @@
 import { saveTarget } from "@/app/hq";
 import { checkIn, checkOut, setDuty } from "@/app/os";
 import { incentivePayout, meltAccuracy } from "@/lib/ops-rules";
+import { PageHeader } from "@/components/PageHeader";
 import { StaffTabs } from "@/components/StaffTabs";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
-import { requireUser } from "@/lib/auth";
+import { MULTI_STORE, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { inr, when } from "@/lib/format";
 import { todayIST } from "@/lib/rules";
@@ -20,7 +21,7 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
        from users u left join stores s on s.id = u.store_id
       where ($1::int is null or u.store_id = $1)
       order by u.name`,
-    [user.role === "owner" ? storeId : user.id ? (storeId ?? -1) : -1],
+    [user.role === "owner" || MULTI_STORE.includes(user.role) ? storeId : user.id ? (storeId ?? -1) : -1],
   );
   const mine = await query<{ check_in: Date; check_out: Date | null }>(
     "select check_in, check_out from attendance where user_id = $1 and day = $2::date",
@@ -44,7 +45,7 @@ export default async function StaffPage({ searchParams }: { searchParams: Promis
   );
   return (
     <>
-      <h1 className="mb-1 text-xl font-bold">Staff</h1>
+      <PageHeader title="Staff" description="Check in, see who is buying this month, and open leave, payroll or the document vault." />
       <StaffTabs current="/app/staff" />
       <p className="mb-3 text-sm text-stone-600">{mine[0] ? `Checked in ${when(mine[0].check_in)}${mine[0].check_out ? `, out ${when(mine[0].check_out)}` : ""}` : "Not checked in today."}</p>
       <Notice saved={saved} error={error} />

@@ -6,11 +6,11 @@ import { viewStoreId } from "@/lib/scope";
 import { inr, when } from "@/lib/format";
 
 const badge: Record<Ticket["status"], string> = {
-  draft: "bg-amber-100 text-amber-900",
-  melting: "bg-blue-100 text-blue-900",
-  signed: "bg-green-100 text-green-900",
-  declined: "bg-stone-200 text-stone-700",
-  void: "bg-stone-200 text-stone-500 line-through",
+  draft: "badge-draft",
+  melting: "badge-wait",
+  signed: "badge-ok",
+  declined: "badge-draft",
+  void: "badge-draft line-through",
 };
 
 /** The amount worth showing in the list: the final payout, or the estimate while the melt is pending. */
@@ -21,7 +21,7 @@ const amount = (t: Ticket) =>
 const Status = ({ t }: { t: Ticket }) => {
   const due = t.status === "signed" && t.paid < (t.total ?? 0);
   return (
-    <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${due ? "bg-amber-100 text-amber-900" : badge[t.status]}`}>
+    <span className={`whitespace-nowrap ${due ? "badge-wait" : badge[t.status]}`}>
       {t.status === "signed" ? (due ? "payment due" : "paid") : t.status}
     </span>
   );

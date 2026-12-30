@@ -4,13 +4,15 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { SignJWT, jwtVerify } from "jose";
 import { query } from "./db";
+import { canAccessPath, denyHome, roleHome } from "./access";
 import {
-  APPROVERS, BOOKS, CAN_PAY, CAN_WRITE_TICKETS, COMPLIANCE_DESK, MULTI_STORE, ROLES, SENIOR, TOTP_ROLES, TREASURY_DESK,
+  APPROVERS, BOOKS, CAN_PAY, CAN_WRITE_TICKETS, COMPLIANCE_DESK, HR_DESK, HR_EDIT, LEADS_DESK, MARKETING_DESK, MULTI_STORE, PAYROLL_PAY, ROLES, SENIOR, TOTP_ROLES, TREASURY_DESK,
   geofenceOk, ipAllowed, type Role,
 } from "./rbac";
 
 export type { Role };
-export { APPROVERS, BOOKS, CAN_PAY, CAN_WRITE_TICKETS, COMPLIANCE_DESK, MULTI_STORE, ROLES, SENIOR, TOTP_ROLES, TREASURY_DESK };
+export { APPROVERS, BOOKS, CAN_PAY, CAN_WRITE_TICKETS, COMPLIANCE_DESK, HR_DESK, HR_EDIT, LEADS_DESK, MARKETING_DESK, MULTI_STORE, PAYROLL_PAY, ROLES, SENIOR, TOTP_ROLES, TREASURY_DESK };
+export { canAccessPath, denyHome, roleHome };
 export type User = { id: number; email: string; name: string; role: Role; store_id: number | null; totp_enabled: boolean };
 
 const COOKIE = "gd_session";
@@ -128,9 +130,19 @@ export async function currentUser(): Promise<User | null> {
   return user ?? null;
 }
 
+async function requestPath(): Promise<string | null> {
+  try {
+    return (await headers()).get("x-pathname");
+  } catch {
+    return null;
+  }
+}
+
 export async function requireUser(roles?: Role[]): Promise<User> {
   const user = await currentUser();
   if (!user) redirect("/login");
-  if (roles && !roles.includes(user.role)) redirect("/app?error=" + encodeURIComponent("You do not have access to that."));
+  const path = await requestPath();
+  if (path && !canAccessPath(user.role, path)) redirect(denyHome(user.role));
+  if (roles && !roles.includes(user.role)) redirect(denyHome(user.role));
   return user;
 }

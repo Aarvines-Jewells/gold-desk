@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, startPending2fa, startSession, storeAccessProblem } from "@/lib/auth";
+import { CAN_WRITE_TICKETS, ROLES, SENIOR, endSession, requireUser, roleHome, startPending2fa, startSession, storeAccessProblem } from "@/lib/auth";
 import { query, tx, type Query } from "@/lib/db";
 import { getStore, writeStoreId } from "@/lib/scope";
 import { DEFAULT_BRAND, draftSnapshot, getBrand, getCompliance, holdActive as rateHoldActive, getCustody, getItems, getKyc, holdMatch, listDevices, latestSnapshot, snapshotById, type Brand, type Item, type Ticket } from "@/lib/data";
@@ -29,8 +29,8 @@ export async function login(form: FormData) {
   const now = Date.now();
   const a = attempts.get(email);
   if (a && a.n >= 5 && a.until > now) fail("/login", "Too many attempts. Try again in 15 minutes.");
-  const [user] = await query<{ id: number; password_hash: string; totp_enabled: boolean; store_id: number | null }>(
-    "select id, password_hash, totp_enabled, store_id from users where email = $1 and active",
+  const [user] = await query<{ id: number; password_hash: string; totp_enabled: boolean; store_id: number | null; role: import("@/lib/rbac").Role }>(
+    "select id, password_hash, totp_enabled, store_id, role from users where email = $1 and active",
     [email],
   );
   // Always run a hash comparison so response time does not reveal whether the email exists.
@@ -49,7 +49,7 @@ export async function login(form: FormData) {
     redirect("/login/2fa");
   }
   await startSession(user.id);
-  redirect("/app");
+  redirect(roleHome(user.role));
 }
 
 export async function logout() {
