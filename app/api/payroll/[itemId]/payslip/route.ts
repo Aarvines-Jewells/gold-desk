@@ -5,7 +5,7 @@ import { buildPayslip } from "@/lib/payslip-pdf";
 import { audit } from "@/lib/server";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ itemId: string }> }) {
-  const user = await requireUser(["owner", "accountant", "area_manager", "manager"]);
+  const user = await requireUser(["owner", "accountant", "area_manager", "manager", "hr"]);
   const id = Number((await params).itemId);
   const [row] = Number.isInteger(id) ? await query<{
     name: string; role: string; month: string; store: string | null;

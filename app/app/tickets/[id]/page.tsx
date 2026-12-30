@@ -15,7 +15,9 @@ import { VoidForm } from "@/components/VoidForm";
 import { Notice } from "@/components/Notice";
 import { SignaturePad } from "@/components/SignaturePad";
 import { SubmitButton } from "@/components/SubmitButton";
+import { TicketStepper } from "@/components/TicketStepper";
 import { CAN_PAY, CAN_WRITE_TICKETS, SENIOR, requireUser } from "@/lib/auth";
+import { ticketJourney } from "@/lib/ticket-journey";
 import {
   cashPaid, draftSnapshot, earlierKyc, getBrand, holdActive, holdMatch, getCustody, getEvents, getItems, getKyc, getPayments, getTicket, holdNames,
   listDevices, otherTicketsForPhone, snapshotById, type Item,
@@ -153,9 +155,20 @@ export default async function TicketPage({
   const statusText = status === "signed" ? (ticket.paid >= (ticket.total ?? 0) ? "signed and paid" : "signed, payment due") : STATUS_TEXT[status];
 
   const custodyLocked = ticket.paid > 0;
+  const journey = ticketJourney({
+    status,
+    kycDone,
+    itemCount: quoteItems.length,
+    estimateAccepted: melted,
+    meltCount: meltItems.length,
+    paid: ticket.paid,
+    total: ticket.total,
+    ticketId: ticket.id,
+  });
   return (
     <div className="min-w-0 max-w-full overflow-x-clip">
       <Notice error={error} />
+      <TicketStepper journey={journey} />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-bold">{ticket.number} <span className="text-base font-medium text-stone-500">({statusText})</span></h1>
@@ -262,7 +275,7 @@ export default async function TicketPage({
         </section>
       ) : null}
 
-      <section className="card mb-4">
+      <section className="card mb-4" id="items">
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="font-semibold">{melted ? "Estimate before melting" : "Quote"}</h2>
           {snap ? (
@@ -324,7 +337,7 @@ export default async function TicketPage({
       )}
 
       {melted && (
-        <section className="card mb-4">
+        <section className="card mb-4" id="melt">
           <h2 className="mb-3 font-semibold">After melting</h2>
           <ItemsBlock
             readingSpread={brand.readingSpread}
@@ -492,7 +505,7 @@ export default async function TicketPage({
         </form>
       )}
       {canWrite && status === "draft" && quoteItems.length > 0 && snap && (
-        <section className="card mb-4">
+        <section className="card mb-4" id="consent">
           <h2 className="mb-1 font-semibold">Customer acceptance</h2>
           <p className="mb-3 text-sm text-stone-600">
             Turn the screen to the customer. Buy the items as they are for {inr(quoteTotal)}, or take {inr(quoteTotal)} as an estimate and melt them to fix the final payout.
@@ -534,7 +547,7 @@ export default async function TicketPage({
       )}
 
       {canWrite && status === "melting" && snap && (
-        <section className="card mb-4">
+        <section className="card mb-4" id="sign">
           <h2 className="mb-1 font-semibold">Final acceptance</h2>
           {meltItems.length === 0 ? (
             <p className="text-sm text-stone-600">Record the weight and purity after melting to work out the final payout.</p>

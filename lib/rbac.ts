@@ -3,6 +3,7 @@
 export const ROLES = [
   "owner", "manager", "counter", "field", "accountant",
   "area_manager", "appraiser", "compliance", "treasury",
+  "marketing", "hr",
 ] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -16,10 +17,12 @@ export const ROLE_LABEL: Record<Role, string> = {
   appraiser: "Appraiser",
   compliance: "Compliance officer",
   treasury: "Central treasury",
+  marketing: "Marketing",
+  hr: "HR",
 };
 
 /** Sees every store, or a mapped set of stores. */
-export const MULTI_STORE: Role[] = ["owner", "area_manager", "treasury", "compliance"];
+export const MULTI_STORE: Role[] = ["owner", "area_manager", "treasury", "compliance", "marketing", "hr"];
 export const CAN_WRITE_TICKETS: Role[] = ["owner", "manager", "counter", "field", "area_manager", "appraiser"];
 export const CAN_PAY: Role[] = ["owner", "manager", "counter", "field", "accountant", "area_manager", "treasury"];
 export const SENIOR: Role[] = ["owner", "manager", "area_manager"];
@@ -33,16 +36,25 @@ export const DEFAULT_LIMITS: Record<string, Record<Role, number>> = {
   payout: {
     counter: 50_000, field: 50_000, appraiser: 50_000, accountant: 50_000,
     manager: 200_000, treasury: 200_000, area_manager: 500_000, compliance: 0, owner: 2_000_000_000,
+    marketing: 0, hr: 0,
   },
   topup: {
     counter: 0, field: 0, appraiser: 0, accountant: 0,
     manager: 200_000, treasury: 2_000_000_000, area_manager: 500_000, compliance: 0, owner: 2_000_000_000,
+    marketing: 0, hr: 0,
   },
   transfer: {
     counter: 0, field: 0, appraiser: 0, accountant: 0,
     manager: 200_000, treasury: 2_000_000_000, area_manager: 500_000, compliance: 0, owner: 2_000_000_000,
+    marketing: 0, hr: 0,
   },
 };
+
+export const MARKETING_DESK: Role[] = ["owner", "manager", "area_manager", "marketing"];
+export const LEADS_DESK: Role[] = ["owner", "manager", "area_manager", "marketing"];
+export const HR_DESK: Role[] = ["owner", "accountant", "area_manager", "manager", "hr"];
+export const HR_EDIT: Role[] = ["owner", "accountant", "area_manager", "hr"];
+export const PAYROLL_PAY: Role[] = ["owner", "accountant", "hr"];
 
 export function defaultLimit(role: Role, kind: "payout" | "topup" | "transfer"): number {
   return DEFAULT_LIMITS[kind][role] ?? 0;

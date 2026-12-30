@@ -8,12 +8,12 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, title: "Gold Desk", statusBarStyle: "default" },
   formatDetection: { telephone: false },
 };
-export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", themeColor: "#ffffff" };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", themeColor: "#faf9f6" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-stone-50 text-stone-900 antialiased">{children}</body>
+      <body className="min-h-screen bg-[#faf9f6] text-stone-900 antialiased">{children}</body>
     </html>
   );
 }

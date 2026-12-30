@@ -1,7 +1,9 @@
 import { pushMetaConversions, saveSpend, saveStoreHours, saveTrackingNumber } from "@/app/os";
+import { EmptyState } from "@/components/EmptyState";
 import { Notice } from "@/components/Notice";
+import { PageHeader } from "@/components/PageHeader";
 import { SubmitButton } from "@/components/SubmitButton";
-import { requireUser } from "@/lib/auth";
+import { MARKETING_DESK, requireUser } from "@/lib/auth";
 import { channelLabel, EXPLICIT_CHANNELS, funnelChannel } from "@/lib/channels";
 import { query } from "@/lib/db";
 import { inr } from "@/lib/format";
@@ -10,7 +12,7 @@ import { channelRoi } from "@/lib/insights";
 import { listStores, viewStoreId } from "@/lib/scope";
 
 export default async function MarketingPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  const user = await requireUser(["owner"]);
+  const user = await requireUser(MARKETING_DESK);
   const { error, saved } = await searchParams;
   const storeId = await viewStoreId(user);
   const stores = await listStores(true);
@@ -70,8 +72,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
   );
   return (
     <>
-      <h1 className="mb-1 text-xl font-bold">Marketing</h1>
-      <p className="mb-4 text-sm text-stone-600">Leads, answered calls, booked visits and signed purchases by channel. Cost per lead and cost per signed sale use the spend you enter. Export signed tickets so Google Ads and Meta can optimise on real sellers.</p>
+      <PageHeader title="Marketing" description="Leads, answered calls, booked visits and signed purchases by channel. Cost per lead and cost per signed sale use the spend you enter." />
       <Notice error={error} saved={saved} />
       <ul className="mb-4 space-y-2 text-sm">
         {funnel.map((r) => (
@@ -82,7 +83,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
             <p>Spend {inr(r.spend)} · cost per lead {r.cpl === null ? "—" : inr(r.cpl)} · cost per acquisition {r.cpa === null ? "—" : inr(r.cpa)}</p>
           </li>
         ))}
-        {funnel.length === 0 && <li className="card text-stone-500">No enquiries yet.</li>}
+        {funnel.length === 0 && <li><EmptyState title="No enquiries yet" body="New leads from calls, WhatsApp and the rate board will land here." href="/app/leads" action="Open leads" /></li>}
       </ul>
       {roi.length > 0 && (
         <p className="mb-4 text-xs text-stone-500">Signed revenue per rupee spent: {roi.map((r) => `${channelLabel(r.channel)} ${r.revenuePerRupee ?? "—"}`).join(" · ")}</p>

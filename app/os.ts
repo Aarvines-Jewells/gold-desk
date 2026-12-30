@@ -32,7 +32,7 @@ async function oneStore(path: string): Promise<{ user: User; store: StoreRow }> 
 export async function setStore(form: FormData) {
   const user = await requireUser();
   const back = String(form.get("back") ?? "/app");
-  const path = back.startsWith("/app") ? back.split("?")[0] : "/app";
+  const path = back.startsWith("/app") || back === "/" ? back.split("?")[0] : "/app";
   const raw = String(form.get("store") ?? "all");
   const jar = await cookies();
   const opts = { httpOnly: true, sameSite: "lax" as const, path: "/", maxAge: 3600 * 24 * 400 };
@@ -428,7 +428,7 @@ export async function followUp(form: FormData) {
 }
 
 export async function saveSpend(form: FormData) {
-  const user = await requireUser(["owner"]);
+  const user = await requireUser(["owner", "marketing"]);
   const { store } = await oneStore("/app/marketing");
   const channel = text(form, "channel", 40);
   const month = text(form, "month", 7);
@@ -498,7 +498,7 @@ export async function publicEnquiry(form: FormData) {
 }
 
 export async function saveTrackingNumber(form: FormData) {
-  const user = await requireUser(["owner"]);
+  const user = await requireUser(["owner", "marketing"]);
   const phone = text(form, "phone", 20).replace(/\D/g, "").slice(-10);
   const storeId = Number(form.get("store_id"));
   const channel = text(form, "channel", 20);
@@ -517,7 +517,7 @@ export async function saveTrackingNumber(form: FormData) {
 }
 
 export async function saveStoreHours(form: FormData) {
-  const user = await requireUser(["owner"]);
+  const user = await requireUser(["owner", "marketing"]);
   const storeId = Number(form.get("store_id"));
   const hours = text(form, "hours", 120);
   if (!storeId) fail("/app/marketing", "Choose a branch.");
@@ -528,7 +528,7 @@ export async function saveStoreHours(form: FormData) {
 }
 
 export async function pushMetaConversions() {
-  const user = await requireUser(["owner"]);
+  const user = await requireUser(["owner", "marketing"]);
   const { loadSignedConversions } = await import("@/lib/conversion-data");
   const { pushMetaCapi } = await import("@/lib/conversions");
   const rows = await loadSignedConversions(null);

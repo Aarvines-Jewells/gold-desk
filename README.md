@@ -47,6 +47,12 @@ With `DATABASE_URL` empty, data is kept in a local file database under `.data/`.
 
 Set `DATABASE_URL` to a Postgres database (the schema is applied on start), plus `SESSION_SECRET` and `APP_URL`. The app refuses to start in production without `DATABASE_URL`.
 
+## Marketing and HR logins
+
+- **Marketing** opens Marketing, Leads, Follow-ups, Appointments, Referrals, Security and What to do. Buying, books, payroll and settings stay closed. Payout, top-up and transfer limits are zero.
+- **HR** opens Staff, Leave, Payroll, Documents, Security and What to do. Tickets, books, marketing and settings stay closed. Payout, top-up and transfer limits are zero.
+- After sign-in each role lands on its own desk. The brand mark uses the same home.
+
 ## Owner Command Center, HR, vendors and follow-ups
 
 - `/app/overview` is the Owner / Area Manager command center. `/app/desk` is unchanged.

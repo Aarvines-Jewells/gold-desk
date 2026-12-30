@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { saveFounderTarget, sendOwnerEodSnapshot } from "@/app/overview-actions";
 import { Notice } from "@/components/Notice";
+import { PageHeader } from "@/components/PageHeader";
 import { SubmitButton } from "@/components/SubmitButton";
 import { requireUser } from "@/lib/auth";
 import { channelLabel } from "@/lib/channels";
@@ -44,8 +45,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
   const o = await loadOverview(storeId);
   return (
     <>
-      <h1 className="mb-1 text-xl font-bold">Owner Command Center</h1>
-      <p className="mb-3 text-sm text-stone-600">{storeId ? "This store" : "All branches"} · {o.day}. Today, yesterday, month to date and the target sit on one screen. The existing Today desk is unchanged.</p>
+      <PageHeader title="Owner Command Center" description={`${storeId ? "This store" : "All branches"} · ${o.day}. Today, yesterday, month to date and the target sit on one screen.`} />
       <Notice error={error} saved={saved} />
       <div className="mb-4 flex flex-wrap gap-2">
         <form action={sendOwnerEodSnapshot}><SubmitButton className="btn" pendingText="Sending…">Send Owner EOD Snapshot</SubmitButton></form>

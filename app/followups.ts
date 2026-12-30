@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { SENIOR, requireUser } from "@/lib/auth";
+import { LEADS_DESK, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { refreshFollowupQueue, logLeadMessage } from "@/lib/followup-data";
 import { sendOutbound } from "@/lib/notify";
@@ -23,7 +23,7 @@ export async function saveFollowupRule(form: FormData) {
 }
 
 export async function sendFollowup(form: FormData) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser(LEADS_DESK);
   const path = "/app/followups";
   const id = Number(form.get("id"));
   const [row] = await query<{ id: number; status: string; phone: string; body: string; lead_id: number | null; store_id: number | null }>(
@@ -44,7 +44,7 @@ export async function sendFollowup(form: FormData) {
 }
 
 export async function dismissFollowup(form: FormData) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser(LEADS_DESK);
   const id = Number(form.get("id"));
   await query("update followup_queue set status = 'dismissed', dismissed_at = now() where id = $1 and status = 'queued'", [id]);
   await audit(user.id, "Follow-up dismissed", String(id));
@@ -53,14 +53,14 @@ export async function dismissFollowup(form: FormData) {
 }
 
 export async function refreshFollowups() {
-  await requireUser(SENIOR);
+  await requireUser(LEADS_DESK);
   await refreshFollowupQueue(query);
   revalidatePath("/app/followups");
   redirect("/app/followups?saved=1");
 }
 
 export async function replyToLead(form: FormData) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser(LEADS_DESK);
   const leadId = Number(form.get("lead_id"));
   const body = text(form, "body", 1000);
   const path = "/app/leads";

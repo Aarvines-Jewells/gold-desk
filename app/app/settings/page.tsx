@@ -6,6 +6,7 @@ import { addDevice, recordXrfCheck, setDeviceActive } from "@/app/compliance";
 import { purgeExpired, saveCompliance } from "@/app/police";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
+import { ROLE_LABEL } from "@/lib/rbac";
 import { ROLES, requireUser } from "@/lib/auth";
 import { getBrand, getCompliance, listDevices } from "@/lib/data";
 import { listStores, viewStoreId } from "@/lib/scope";
@@ -231,7 +232,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           {users.map((u) => (
             <li key={u.id} className="flex items-center justify-between gap-3 py-2">
               <span className="min-w-0">
-                <span className="block font-medium">{u.name} <span className="font-normal capitalize text-stone-500">· {u.role}{u.active ? "" : " (deactivated)"}</span></span>
+                <span className="block font-medium">{u.name} <span className="font-normal text-stone-500">· {ROLE_LABEL[u.role as keyof typeof ROLE_LABEL] ?? u.role}{u.active ? "" : " (deactivated)"}</span></span>
                 <span className="block break-all text-stone-600">{u.email}</span>
               </span>
               {u.id !== me.id && (
@@ -250,7 +251,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <tbody>
             {users.map((u) => (
               <tr key={u.id} className="border-b border-stone-100">
-                <td className="td">{u.name}</td><td className="td">{u.email}</td><td className="td">{u.role}{u.active ? "" : " (deactivated)"}</td>
+                <td className="td">{u.name}</td><td className="td">{u.email}</td><td className="td">{ROLE_LABEL[u.role as keyof typeof ROLE_LABEL] ?? u.role}{u.active ? "" : " (deactivated)"}</td>
                 <td className="td">
                   {u.id !== me.id && (
                     <form action={setUserActive}>
@@ -268,12 +269,12 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         <form action={createUser} className="grid gap-3 sm:grid-cols-4">
           <div><label className="label" htmlFor="name">Name</label><input className="input" id="name" name="name" required /></div>
           <div><label className="label" htmlFor="email">Email</label><input className="input" id="email" name="email" type="email" required /></div>
-          <div><label className="label" htmlFor="role">Role</label><select className="input" id="role" name="role" defaultValue="counter">{ROLES.map((r) => <option key={r}>{r}</option>)}</select></div>
+          <div><label className="label" htmlFor="role">Role</label><select className="input" id="role" name="role" defaultValue="counter">{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></div>
           <div><label className="label" htmlFor="password">Password (10+ characters)</label><input className="input" id="password" name="password" type="password" minLength={10} autoComplete="new-password" required /></div>
           <div className="sm:col-span-4"><button className="btn">Add staff member</button></div>
         </form>
         <h3 className="mb-2 mt-4 font-semibold">Area manager store access</h3>
-        {stores.length > 0 && users.filter((u) => u.role === "area_manager" || u.role === "treasury" || u.role === "compliance").map((u) => (
+        {stores.length > 0 && users.filter((u) => u.role === "area_manager" || u.role === "treasury" || u.role === "compliance" || u.role === "marketing" || u.role === "hr").map((u) => (
           <form key={u.id} action={mapUserStores} className="mb-3 rounded-lg border border-stone-200 p-3 text-sm">
             <input type="hidden" name="user_id" value={u.id} />
             <p className="mb-2 font-medium">{u.name} · {u.role}</p>

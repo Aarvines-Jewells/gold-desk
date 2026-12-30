@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { importStatement } from "@/app/os";
 import { Notice } from "@/components/Notice";
+import { PageHeader } from "@/components/PageHeader";
 import { SubmitButton } from "@/components/SubmitButton";
 import { requireUser } from "@/lib/auth";
 import { matchBankRows } from "@/lib/bankcsv";
@@ -46,8 +47,7 @@ export default async function BooksPage({ searchParams }: { searchParams: Promis
   const matched = matchBankRows(statement.map((s) => ({ date: s.line_date, narration: s.narration, amount: Number(s.amount), utr: s.utr })), bookRefs.map((b) => ({ utr: b.utr, amount: Number(b.amount) })));
   return (
     <>
-      <h1 className="mb-1 text-xl font-bold">Books</h1>
-      <p className="mb-3 text-sm text-stone-600">Every purchase, payout, melt gap, dispatch, sale, settlement and expense posts a journal. Debits equal credits on each one. Purchases from individuals carry no GST. Melted-gold sales carry GST on the full value. TDS and TCS need your CA before filing.</p>
+      <PageHeader title="Books" description="Every purchase, payout, melt gap, dispatch, sale, settlement and expense posts a journal. Debits equal credits on each one." />
       <Notice error={sp.error} saved={sp.saved} />
       <nav className="mb-3 flex gap-2 overflow-x-auto text-sm">
         {VIEWS.map((v) => (

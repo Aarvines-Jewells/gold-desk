@@ -2,14 +2,14 @@ import { replyToLead } from "@/app/followups";
 import { followUp, saveLead } from "@/app/os";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
-import { SENIOR, requireUser } from "@/lib/auth";
+import { LEADS_DESK, requireUser } from "@/lib/auth";
 import { channelLabel } from "@/lib/channels";
 import { query } from "@/lib/db";
 import { todayIST } from "@/lib/rules";
 import { viewStoreId } from "@/lib/scope";
 
 export default async function LeadsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser(LEADS_DESK);
   const { error, saved } = await searchParams;
   const storeId = await viewStoreId(user);
   const leads = await query<{

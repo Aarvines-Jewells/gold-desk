@@ -3,14 +3,14 @@ import { finalizePayroll, payPayroll, runPayroll, saveSalary } from "@/app/hr";
 import { Notice } from "@/components/Notice";
 import { StaffTabs } from "@/components/StaffTabs";
 import { SubmitButton } from "@/components/SubmitButton";
-import { requireUser } from "@/lib/auth";
+import { HR_DESK, HR_EDIT, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { inr } from "@/lib/format";
 import { todayIST } from "@/lib/rules";
 import { viewStoreId } from "@/lib/scope";
 
 export default async function PayrollPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  const user = await requireUser(["owner", "accountant", "area_manager", "manager"]);
+  const user = await requireUser(HR_DESK);
   const { error, saved } = await searchParams;
   const storeId = await viewStoreId(user);
   const month = todayIST().slice(0, 8) + "01";
@@ -34,7 +34,7 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
        from payroll_items i join users u on u.id = i.user_id where i.run_id = $1 order by u.name`,
     [run.id],
   ) : [];
-  const canEdit = user.role === "owner" || user.role === "accountant" || user.role === "area_manager";
+  const canEdit = HR_EDIT.includes(user.role);
   return (
     <>
       <h1 className="mb-1 text-xl font-bold">Payroll</h1>

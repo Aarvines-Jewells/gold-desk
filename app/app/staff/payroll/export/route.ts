@@ -5,7 +5,7 @@ import { todayIST } from "@/lib/rules";
 import { viewStoreId } from "@/lib/scope";
 
 export async function GET(req: Request) {
-  const user = await requireUser(["owner", "accountant", "area_manager"]);
+  const user = await requireUser(["owner", "accountant", "area_manager", "hr"]);
   const month = (new URL(req.url).searchParams.get("month") ?? todayIST()).slice(0, 8) + "01";
   const storeId = await viewStoreId(user);
   const rows = await query<{

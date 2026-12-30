@@ -12,7 +12,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   const user = await requireUser();
   const { error, saved } = await searchParams;
   const storeId = await viewStoreId(user);
-  const senior = SENIOR.includes(user.role) || user.role === "accountant";
+  const senior = SENIOR.includes(user.role) || user.role === "accountant" || user.role === "hr";
   const day = todayIST();
   const people = senior ? await query<{ id: number; name: string }>(
     "select id, name from users where active and ($1::int is null or store_id = $1) order by name", [storeId],

@@ -1,14 +1,14 @@
 import { dismissFollowup, refreshFollowups, saveFollowupRule, sendFollowup } from "@/app/followups";
 import { Notice } from "@/components/Notice";
 import { SubmitButton } from "@/components/SubmitButton";
-import { SENIOR, requireUser } from "@/lib/auth";
+import { LEADS_DESK, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { refreshFollowupQueue } from "@/lib/followup-data";
 import { FOLLOWUP_LABEL, type FollowupKind } from "@/lib/followup-rules";
 import { viewStoreId } from "@/lib/scope";
 
 export default async function FollowupsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  const user = await requireUser(SENIOR);
+  const user = await requireUser(LEADS_DESK);
   const { error, saved } = await searchParams;
   await refreshFollowupQueue(query);
   const storeId = await viewStoreId(user);
